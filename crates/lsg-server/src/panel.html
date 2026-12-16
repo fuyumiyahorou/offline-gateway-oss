@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local State Gateway</title>
+<style>
+body{margin:3rem auto;max-width:50rem;padding:0 1rem;font:1rem/1.55 system-ui;background:#f1f5f7;color:#153448}
+small{font-weight:650;letter-spacing:.1em;color:#006550}
+h1{margin:0 0 1rem}section{background:white;padding:1.3rem;border:1px solid #d3dce2;border-radius:.7rem}
+input,button{font:inherit;padding:.5rem .7rem;border:1px solid #789;border-radius:.4rem;margin:.2rem}
+button{color:white;background:#075b50;cursor:pointer}button:disabled{background:#667987;cursor:default}
+output{display:block;margin:.7rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<main>
+<small>LOCAL STATE GATEWAY</small><h1>Companion</h1>
+<section>
+<form id="access"><label>Admin key <input id="token" required type="password" autocomplete="off"></label>
+<button>Sign in</button></form>
+<div id="controls" hidden>
+<button data-action="status">Refresh status</button><button data-action="reload">Reload glossary</button>
+<button data-action="logout">Sign out</button>
+</div>
+<output id="result" role="status">Enter the local admin key to view this instance.</output>
+<pre id="details"></pre>
+</section>
+</main>
+<script>
+const byId=id=>document.getElementById(id)
+let session=""
+async function send(action){
+  const key=session||byId("token").value
+  byId("token").value=""
+  try{
+    const res=await fetch("/api",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+key},
+      body:JSON.stringify({action,confirm:action==="reload"})})
+    if(!res.ok)throw new Error("Request refused ("+res.status+")")
+    const data=await res.json()
+    if(action==="login")session=data.session
+    if(action==="logout")session=""
+    byId("result").textContent=session?"Session active":"Signed out"
+    byId("details").textContent=action==="status"?JSON.stringify(data,null,2):""
+    if(action==="login"||action==="reload")await send("status")
+  }catch(e){byId("result").textContent=e.message;session="";byId("details").textContent=""}
+  byId("access").hidden=!!session
+  byId("controls").hidden=!session
+}
+byId("access").onsubmit=e=>{e.preventDefault();send("login")}
+for(const button of document.querySelectorAll("[data-action]")){
+  button.onclick=()=>{if(button.dataset.action!=="reload"||confirm("Apply the local glossary now?"))send(button.dataset.action)}
+}
+</script>
+</html>

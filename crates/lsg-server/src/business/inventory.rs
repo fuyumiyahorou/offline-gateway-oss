@@ -1,0 +1,320 @@
+//! Native inventory moves and sales; proposals commit through the gateway WAL transaction.
+use super::*;
+
+pub const ROUTES: &[&str] = &["/storage/takein", "/storage/takeout", "/shop/sellSvt"];
+
+fn definition(master: &Value, sid: &Value) -> Result<Value> {
+    Ok(rows(master, "mstSvt")?
+        .iter()
+        .find(|r| r["id"] == *sid)
+        .context("unknown inventory definition")?
+        .clone())
+}
+fn constant(master: &Value, name: &str) -> Result<i64> {
+    rows(master, "mstConstant")?
+        .iter()
+        .find(|r| r["name"] == name)
+        .and_then(|r| r["value"].as_i64())
+        .context("inventory constant")
+}
+fn integer(row: &Value, key: &str) -> Result<i64> {
+    row[key]
+        .as_i64()
+        .with_context(|| format!("inventory integer {key}"))
+}
+fn nested_reference(value: &Value, id: i64) -> bool {
+    match value {
+        Value::Object(o) => {
+            o.get("userSvtId").is_some_and(|v| *v == id)
+                || o.values().any(|v| nested_reference(v, id))
+        }
+        Value::Array(a) => a.iter().any(|v| nested_reference(v, id)),
+        _ => false,
+    }
+}
+pub fn unassigned(tables: &Value, id: i64) -> Result<()> {
+    for name in ["userDeck", "userEventDeck"] {
+        for deck in tables[name].as_array().into_iter().flatten() {
+            let info = &deck["deckInfo"];
+            for wave in info["waveSvts"].as_array().into_iter().flatten() {
+                let o = wave.as_object().context("wave schema")?;
+                ensure!(
+                    o.len() == 2 && o.contains_key("wave") && o.contains_key("uniqueIds"),
+                    "unknown wave schema"
+                );
+                let ids = wave["uniqueIds"].as_array().context("wave identities")?;
+                ensure!(
+                    ids.iter().all(|v| v.as_i64().is_some()),
+                    "wave identity type"
+                );
+                ensure!(!ids.contains(&json!(id)), "card assigned to wave party");
+            }
+            for entry in info["svts"].as_array().into_iter().flatten() {
+                ensure!(
+                    entry["userSvtId"] != id
+                        && !entry["userSvtEquipIds"]
+                            .as_array()
+                            .is_some_and(|a| a.contains(&json!(id))),
+                    "card assigned to deck"
+                );
+            }
+        }
+    }
+    for table in ["userSvtLeader", "userSvtGrand", "userRecommendSupport"] {
+        ensure!(
+            !nested_reference(&tables[table], id),
+            "card assigned to support or grand"
+        );
+    }
+    ensure!(
+        !tables["userSvt"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| r["equipTargetId1"] == id),
+        "equipped craft essence"
+    );
+    Ok(())
+}
+fn idle(tables: &Value) -> Result<()> {
+    ensure!(
+        tables["userGame"].as_array().is_some_and(|a| a.len() == 1),
+        "one account required"
+    );
+    ensure!(
+        !tables["battle"].as_array().is_some_and(|a| !a.is_empty()),
+        "active battle"
+    );
+    Ok(())
+}
+fn retained_servant(master: &Value, tables: &Value, storage: bool) -> Result<()> {
+    let mut found = false;
+    for row in rows(tables, "userSvt")? {
+        let kind = integer(&definition(master, &row["svtId"])?, "type")?;
+        found |= (kind == 1 || !storage && kind == 2) && integer(row, "status")? & 4 == 0;
+    }
+    ensure!(found, "at least one owned servant must remain");
+    Ok(())
+}
+fn selection(fields: &Fields, name: &str, maximum: usize, packets: bool) -> Result<Vec<i64>> {
+    let values = array_field(fields, name)?;
+    ensure!(values.len() <= maximum, "inventory selection exceeds bound");
+    let mut ids = Vec::new();
+    let mut unique = BTreeSet::new();
+    for value in values {
+        let id = if packets {
+            ensure!(
+                value.as_object().is_some_and(|o| o.len() == 2) && value["num"] == 1,
+                "sale UseSvtHash required"
+            );
+            integer(&value, "id")?
+        } else {
+            value.as_i64().context("inventory identity")?
+        };
+        ensure!(
+            id > 0 && unique.insert(id),
+            "duplicate or invalid inventory identity"
+        );
+        ids.push(id);
+    }
+    Ok(ids)
+}
+pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields) -> Result<Value> {
+    idle(tables)?;
+    let ids = selection(fields, "userSvtIds", 16384, false)?;
+    ensure!(!ids.is_empty(), "empty storage selection");
+    let takeout = path == "/storage/takeout";
+    let (source, target) = if takeout {
+        ("userSvtStorage", "userSvt")
+    } else {
+        ("userSvt", "userSvtStorage")
+    };
+    let scope = &tables["userGame"][0]["userId"];
+    let game = &tables["userGame"][0];
+    let mut selected = Vec::new();
+    let mut increments = [0_i64; 2];
+    for id in &ids {
+        let row = rows(tables, source)?
+            .iter()
+            .find(|r| r["id"] == *id)
+            .context("storage card missing")?;
+        let def = definition(master, &row["svtId"])?;
+        let kind = integer(&def, "type")?;
+        ensure!(
+            row["userId"] == *scope && matches!(kind, 1 | 3 | 6 | 7 | 12),
+            "protected storage card"
+        );
+        ensure!(
+            matches!(integer(row, "status")?, 0 | 16) && row["status2"] == 0,
+            "locked or protected storage status"
+        );
+        ensure!(
+            game["favoriteUserSvtId"] != *id && game["pushUserSvtId"] != *id,
+            "favorite storage card"
+        );
+        ensure!(
+            !master["mstEventSvt"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| r["svtId"] == row["svtId"] && r["script"]["isProtectedDuringEvent"] == 1),
+            "event protected storage card"
+        );
+        unassigned(tables, *id)?;
+        if matches!(kind, 1 | 3 | 7 | 12) {
+            increments[0] += 1;
+        } else if integer(&def, "flag")? & 4 == 0 {
+            increments[1] += 1;
+        }
+        selected.push(row.clone());
+    }
+    ensure!(
+        increments.iter().sum::<i64>() <= 999,
+        "ordinary storage selection exceeds 999"
+    );
+    let mut counts = [0_i64; 2];
+    for row in rows(tables, target)? {
+        if integer(row, "status")? & 4 != 0 {
+            continue;
+        }
+        let def = definition(master, &row["svtId"])?;
+        match integer(&def, "type")? {
+            1 | 2 | 3 | 7 | 12 => counts[0] += 1,
+            6 | 8 if integer(&def, "flag")? & 4 == 0 => counts[1] += 1,
+            _ => {}
+        }
+    }
+    for (index, main, adjust, base) in [
+        (0, "svtKeep", "svtStorageAdjust", "MAX_USER_SVT_STORAGE"),
+        (
+            1,
+            "svtEquipKeep",
+            "svtEquipStorageAdjust",
+            "MAX_USER_SVT_EQUIP_STORAGE",
+        ),
+    ] {
+        let limit = if takeout {
+            integer(game, main)?
+        } else {
+            integer(game, adjust)?
+                .checked_add(constant(master, base)?)
+                .context("storage capacity overflow")?
+        };
+        ensure!(
+            (0..i32::MAX as i64).contains(&limit),
+            "storage capacity outside Int32"
+        );
+        ensure!(
+            increments[index] == 0 || counts[index] + increments[index] <= limit,
+            "storage destination full"
+        );
+    }
+    let moving: BTreeSet<_> = ids.into_iter().collect();
+    rows_mut(tables, source)?.retain(|r| !r["id"].as_i64().is_some_and(|id| moving.contains(&id)));
+    rows_mut(tables, target)?.extend(selected);
+    retained_servant(master, tables, true)?;
+    Ok(json!({}))
+}
+pub fn sell(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
+    idle(tables)?;
+    let cards = selection(fields, "sellData", 99, true)?;
+    let codes = selection(fields, "sellCommandCode", 99, true)?;
+    ensure!(!cards.is_empty() || !codes.is_empty(), "empty sale");
+    let scope = &tables["userGame"][0]["userId"];
+    let mut gains = [0_i64; 3];
+    let mut add = |def: &Value, multiplier: i64| -> Result<()> {
+        for (index, field) in ["sellQp", "sellMana", "sellRarePri"].iter().enumerate() {
+            let price = integer(def, field)?;
+            ensure!((0..i32::MAX as i64).contains(&price), "invalid sale price");
+            gains[index] = gains[index]
+                .checked_add(price.checked_mul(multiplier).context("sale overflow")?)
+                .context("sale overflow")?;
+        }
+        Ok(())
+    };
+    for id in &cards {
+        let row = rows(tables, "userSvt")?
+            .iter()
+            .find(|r| r["id"] == *id)
+            .context("sale card missing")?;
+        ensure!(
+            row["userId"] == *scope
+                && matches!(integer(row, "status")?, 0 | 16)
+                && row.get("status2").unwrap_or(&json!(0)) == 0,
+            "locked or protected sale card"
+        );
+        let game = &tables["userGame"][0];
+        ensure!(
+            game["favoriteUserSvtId"] != *id && game["pushUserSvtId"] != *id,
+            "favorite sale card"
+        );
+        unassigned(tables, *id)?;
+        let def = definition(master, &row["svtId"])?;
+        let kind = integer(&def, "type")?;
+        ensure!(
+            matches!(kind, 1 | 3 | 6 | 7 | 8 | 12),
+            "Starter or unsupported sale card"
+        );
+        let combine = master["mstCombine"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["id"] == def["combineMaterialId"]);
+        let multiplier = if combine.is_some_and(|r| r["type"] == 3) {
+            1
+        } else if kind == 1 {
+            let level = integer(row, "treasureDeviceLv1")?;
+            ensure!((1..=5).contains(&level), "invalid NP sale level");
+            level
+        } else {
+            let limit = integer(row, "limitCount")?;
+            ensure!((0..=4).contains(&limit), "invalid craft sale limit");
+            limit + 1
+        };
+        add(&def, multiplier)?;
+    }
+    for id in &codes {
+        let row = rows(tables, "userCommandCode")?
+            .iter()
+            .find(|r| r["id"] == *id)
+            .context("sale code missing")?;
+        ensure!(
+            row["userId"] == *scope
+                && row.get("status").unwrap_or(&json!(0)) == 0
+                && row.get("status2").unwrap_or(&json!(0)) == 0,
+            "locked or foreign code"
+        );
+        ensure!(
+            !rows(tables, "userSvtCommandCode")?
+                .iter()
+                .any(|r| r["userCommandCodeIds"]
+                    .as_array()
+                    .is_some_and(|a| a.contains(&json!(id)))),
+            "engraved code"
+        );
+        let def = rows(master, "mstCommandCode")?
+            .iter()
+            .find(|r| r["id"] == row["commandCodeId"])
+            .context("code definition")?;
+        add(def, 1)?;
+    }
+    let removed: BTreeSet<_> = cards.into_iter().collect();
+    rows_mut(tables, "userSvt")?
+        .retain(|r| !r["id"].as_i64().is_some_and(|id| removed.contains(&id)));
+    retained_servant(master, tables, false)?;
+    if tables.get("userSvtAppendPassiveSkillLv").is_some() {
+        rows_mut(tables, "userSvtAppendPassiveSkillLv")?.retain(|r| {
+            !r["userSvtId"]
+                .as_i64()
+                .is_some_and(|id| removed.contains(&id))
+        });
+    }
+    rows_mut(tables, "userCommandCode")?
+        .retain(|r| !r["id"].as_i64().is_some_and(|id| codes.contains(&id)));
+    for (index, item) in [1, 3, 18].iter().enumerate() {
+        if gains[index] > 0 {
+            present::item_credit(master, tables, *item, gains[index], at)?;
+        }
+    }
+    Ok(json!({}))
+}

@@ -1,0 +1,72 @@
+# Paths are relative to this file. Keep private inputs outside source control.
+[network]
+bind = "127.0.0.1"                      # HTTP interface
+allowed_hosts = ["localhost", "127.0.0.1"] # Accepted Host values without port
+game_port = 8893                         # HTTP API
+companion_port = 8894                    # Loopback panel
+webview_origin = "https://localhost:8895" # Local links and literal wrapper routes
+wireless_host = "localhost"             # Private sync peer with matching certificate
+tls_port = 8895                          # Requires private-tls.json beside config
+
+[codec]
+# Use one source per key. Environment variables LSG_CODEC_MASTER_KEY and
+# LSG_CODEC_MATERIAL_HEX take priority over optional inline hex or hex files.
+# codec_master_key = "<64 hex digits>"
+# codec_material_hex = "<128 hex digits>"
+# key_file = "input/master.hex"
+# material_file = "input/material.hex"
+# cache_keys = "input/row-keys.json"     # Table to ordered key fields
+index_header = "@LocalDataVersion1,"     # Exact prefix after the checksum line
+
+[byo]
+# script_origin = "https://example.invalid" # Metadata comparison only, never fetched
+# labels = "input/labels.json"           # Neutral text to replacement text
+historical_windows = "input/windows.json" # Optional sorted [id,phase,time] rows
+
+[assets]
+root = "input/assets"                    # Indexed payloads only
+overlays = []                            # Higher priority payload directories
+micro = false                            # Thin deployments require a compiled route map
+index = "input/index.wire"               # Encoded index, generated from TSV if absent
+index_route = "/AssetStorages/Android/AssetStorage.txt"
+route_map = "input/asset_index.tsv"      # TSV, JSON or compiled SQLite routes
+master = "input/master.msgpack"          # Required only to build a new pack
+verified_manifest = "input/manifest.json" # Optional source verification evidence
+
+[language]
+profile = "ja_JP"                        # Source profile or zh_CN with matching patch
+patch = "input/patch.gz"                 # Text patch for alternate profile
+glossary = "input/glossary.json"         # Includes optional voice_aliases
+banners = "input/banners"                # Optional local display files
+
+[runtime]
+root = "state"                            # Exclusive writable root
+saves = "state/saves"                     # Hot WAL files
+audit = "state/audit"                     # Append-only audit files
+bookmarks = "state/bookmarks"             # Snapshots
+transfers = "state/transfers"             # Account handoff
+errors = "state/errors"                   # Local diagnostics
+cache = "state/cache"                     # Derived projection cache
+
+[business]
+enabled = true                            # Enable signed account routes
+economy = "canonical"                     # canonical or offline_boosted
+difficulty = "normal"                     # normal or hp1
+historical_events = false                 # Must match pack metadata
+runtime_pack = "input"                    # Contains runtime_master.sqlite
+# bootstrap = "input/bootstrap.json"     # Optional native response template
+# summon_catalog = "input/pools.json"    # Source mode, packed otherwise
+# battle_runtime = "input/battles.json"  # Source mode
+# story_runtime = "input/story.json"     # Source mode or supplemental story data
+# ort_reset_model = "input/reset.json"   # Optional model
+# default_transfer_password = ""          # Unset until authenticated preparation
+# [[business.slots]]                     # Pre-existing pair, optional
+# name = "local"
+# hot = "state/saves/local.sqlite"
+# cold = "state/audit/local.sqlite"
+
+# [validation]                            # Optional local provenance metadata
+# oracle_source = "input/reference"
+# oracle_config = "input/reference.toml"
+# sources = ["input/reference"]
+# evidence = "input/evidence"

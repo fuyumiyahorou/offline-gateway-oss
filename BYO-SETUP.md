@@ -1,0 +1,101 @@
+# Run Local State Gateway
+
+Choose a disposable synthetic profile first. For private use, create a separate directory outside the checkout, copy `config.example.toml` to `config.toml` there, and follow the input checklist. All relative paths in the configuration resolve beside that file. Use UTF-8 without a byte order mark and avoid parent traversal.
+
+## 1. Build and test without external data
+
+Use a Rust 2024 toolchain with rustfmt and Clippy, a native C toolchain, and a Cargo cache populated for the committed lockfile. The workspace selects offline mode. An empty cache needs an independently provisioned dependency mirror or cache before these commands will work. A binary release can skip compilation.
+
+```powershell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace --release
+cargo build --offline --locked --release --bin lsg-server
+$server = (Resolve-Path .\target\release\lsg-server.exe).Path
+```
+
+From an extracted Windows package set `$server = (Resolve-Path .\lsg-server.exe).Path`. Run the following with a new directory and no LSG environment overrides.
+
+```powershell
+& $server --init-synthetic .\sample
+& $server .\sample\config.toml --check
+if ($LASTEXITCODE -eq 0) { & $server .\sample\config.toml }
+```
+
+The initializer refuses to replace an existing directory. It creates random local keys, a tiny source master, a format 3 pack, one resource and a TSV. This profile serves HTTP only. In another terminal run `Invoke-RestMethod http://127.0.0.1:8893/healthz` and check `business_ready`. Stop the process with Ctrl+C before checking or restarting the same profile.
+
+The test suite builds larger synthetic models for signed registration, invalid signatures, a draw at the guarantee boundary, claims, exchange, battle entry, restart, encrypted settlement and snapshot restoration. The starter profile intentionally has no populated campaign or draw pools.
+
+## 2. Prepare private inputs
+
+Keep private files readable only by the instance owner. Reserve a writable `state` tree separate from the read-only `input` tree. The example starts with no accounts. Registration publishes hot and cold SQLite files with a completion marker. Keep those files together and give only one running instance access to the state tree. Existing slots must use matching pairs and their markers.
+
+### Codec
+
+Choose one source per value. Hex text has no leading prefix or internal spaces.
+
+| Value | Bytes | Hex digits | File option | Environment override |
+| --- | ---: | ---: | --- | --- |
+| `codec_master_key` | 32 | 64 | `key_file` | `LSG_CODEC_MASTER_KEY` |
+| `codec_material_hex` | 64 | 128 | `material_file` | `LSG_CODEC_MATERIAL_HEX` |
+
+Uncomment the two file options in `[codec]` and provide the corresponding hex files. Alternatively use the named inline options in the private TOML, or supply environment values. Environment values win. Declaring both the inline and file options for one key is an error. Restart after changing keys or row definitions. Use a fresh cache when changing profiles or keys.
+
+Uncomment `cache_keys` to supply a JSON object mapping each table to its ordered identity fields. A minimal example is `{"userItem":["userId","itemId"]}`. Supply your complete mapping for row deltas. Tables without a usable unique index fall back to replacement. No production keys or complete row registry are bundled.
+
+### Master, profiles and optional projections
+
+* Put a compatible `runtime_master.sqlite` in `input`. Set `business.runtime_pack` to the containing directory. Preserve associated wire files from the same build. The reader expects a format 3 records database with a matching language, economy and history flag. A generic SQLite export cannot stand in for this model.
+* Match `language.profile` and `business.economy` to pack metadata. `ja_JP` selects source records. `zh_CN` selects the corresponding text projection. Enable `historical_events` only when the pack has history metadata. The pack must contain the needed battle, story, shop and pool records. Missing models cannot be reconstructed from credentials.
+* For a source build, omit `runtime_pack`, supply `assets.master` as a MessagePack table map and set the optional model paths in the example for the features in use. Alternate-language source builds require a gzip JSON patch with schema `lsg-master-text-field-patch-v1`, matching `master_sha256`, `table_key_policy` and keyed `tables`. Run `& $server .\config.toml --build-runtime-pack .\compiled` with a fresh destination. Then set `runtime_pack = "compiled"` in the business section. The synthetic initializer demonstrates this build path.
+* The alternate projection requires a glossary JSON file. Use an empty object if no overrides are needed. For example, `{"voice_aliases":{"101":"Sample alias"}}` maps a decimal voice ID to an alias for the three display fields on matching conditional rows. Use **Reload glossary** in the companion after updating the file. Keep placeholder sequences intact.
+* Optional `byo.labels` is a startup JSON dictionary, for example `{"Resource run A":"Practice","Login bonus":"Welcome"}`. It also maps neutral model tags when older datasets use different identifiers. Review calls to `byo::label` when importing such models. Set `byo.script_origin` to the origin recorded in narrative metadata when required. This value is used for comparisons. `network.webview_origin` controls local webview URLs.
+* The optional history file contains integer triples such as `[[101,1,42]]`. Each identifier and phase pair must be unique. Missing files yield an empty schedule. A configured labels file must exist. Restart for changes to either file.
+
+### Assets
+
+Put only distributable local payloads under `input/assets`. Use `input/asset_index.tsv` with two tab-separated columns. The following example expects `input/assets/sample.txt`.
+
+```text
+route	file
+/AssetStorages/Android/sample.txt	sample.txt
+```
+
+Routes start with a slash and are unique. File paths are relative to the mount. Overlays are checked in order before the base. Missing TSV payloads and paths escaping the mount are rejected. Keep keys and state outside every asset mount.
+
+With a TSV and no `input/index.wire`, startup generates an encoded index in the cache. For a protocol with its own metadata, supply the matching encoded index and set `codec.index_header` to the exact header prefix including the final comma. The HTTP route map and the encoded index must describe the same assets.
+
+## 3. Configure local TLS and start
+
+The private template uses HTTP on 8893, the loopback companion on 8894 and TLS on 8895. Supply a matching PEM certificate and unencrypted private key with the intended host and IP in the certificate's subject alternative names. For an isolated profile, run the following from its directory using PowerShell and OpenSSL.
+
+```powershell
+New-Item -ItemType Directory -Path tls -ErrorAction Stop
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=localhost" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" -keyout tls/local.key -out tls/local.pem
+```
+
+Save this JSON as `private-tls.json` beside `config.toml`.
+
+```json
+{"address":"127.0.0.1","peers":["127.0.0.1"],"certificate":"tls/local.pem","key":"tls/local.key"}
+```
+
+For HTTP only, remove the TLS settings file, comment out `tls_port` and set the webview origin to `http://localhost:8893`. Keep the default loopback addresses and host list. To use the companion, create a private `admin.key` with at least 32 random characters beside the configuration, then open `http://127.0.0.1:8894/`. Use a separate secret for every purpose. By default, prepare an account password from an authenticated session before handing off an account. An explicit initial transfer password must have 4 to 12 ASCII letters or digits.
+
+Run this block from the profile directory with the absolute executable path set earlier.
+
+```powershell
+& $server .\config.toml --check
+if ($LASTEXITCODE -ne 0) { throw "Profile check failed" }
+& $server .\config.toml
+```
+
+The check opens the runtime, acquires its writer lock, initializes local caches, validates codec configuration and the encoded index, loads routes and the master projection, and temporarily binds configured TLS. It can initialize existing account metadata and flush pending audit entries. Test on a private copy first. It cannot prove that external keys match every record or client.
+
+Verify TLS from a second shell in the profile directory with `curl.exe --cacert tls/local.pem https://127.0.0.1:8895/healthz`. A busy runtime or port requires stopping the other instance or selecting a separate profile and ports. A profile mismatch requires matching pack metadata. A decoding failure calls for checking the input format, key sources and header together.
+
+Optional peer synchronization uses `network.wireless_host`, the TLS port, a matching trust anchor at `tls/CA.pem` and a private shared `sync.key` containing 64 hex digits. Use only a peer and profiles you control. The explicit command is `lsg-server config.toml --wireless SLOT pull` or `push`. Back up both sides first. The synthetic suite requires no peer or mobile device.
+
+## 4. Package a clean checkout
+
+Windows packaging needs Git, PowerShell, Python 3.11 or newer, OpenSSL, the Rust documentation component and the cached archives for the full lockfile. Run `./scripts/package_clean_release.ps1 -Python python` from a clean commit. The script runs all gates and an isolated HTTP and TLS smoke test before publishing under `dist`. It inventories the locked graph, distinguishes active Cargo artifacts from inactive packages, checks archive digests, and records the source commit, toolchain, gate results and file hashes in `RELEASE-MANIFEST.json`. The archive excludes runtime profiles, logs and test data.

@@ -1,0 +1,25 @@
+# Local State Gateway
+
+A local Rust workspace for offline protocol research and persistent simulations.
+Start with [BYO setup](BYO-SETUP.md) for an isolated synthetic run or your own compatible data.
+The [scope statement](COMPATIBILITY-AND-NON-AFFILIATION.md) describes distribution boundaries.
+
+| Crate | Responsibility |
+| --- | --- |
+| lsg-json | Stable serialization |
+| lsg-config | TOML, mount validation and loopback defaults |
+| lsg-crypto-codec | Injected keys, framing, streaming, signatures and cache deltas |
+| lsg-assets-master | Projected records, glossary, asset routing and index generation |
+| lsg-store | SQLite WAL, transactional outbox, snapshots and append-only audit |
+| lsg-server | HTTP, TLS, companion, account state, simulation and local synchronization |
+
+The committed workspace uses offline Cargo resolution. With the locked dependencies cached, run
+
+```powershell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace --release
+```
+
+The tests generate their own records and databases. Keep private profiles outside this checkout.
+The original code and synthetic fixtures are distributed under the [MIT license](LICENSE).

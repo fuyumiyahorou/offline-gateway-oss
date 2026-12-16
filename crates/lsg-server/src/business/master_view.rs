@@ -1,0 +1,214 @@
+//! Sparse presentation projections over one canonical decoded master.
+use super::*;
+
+/// Temporarily swap a few table versions into the sole master tree. Restoration
+/// also runs on oracle rejection or an early error, so cases remain independent.
+pub struct SwappedMaster<'a> {
+    master: &'a mut Value,
+    overlay: &'a mut Value,
+    keys: Vec<String>,
+}
+impl<'a> SwappedMaster<'a> {
+    pub fn new(master: &'a mut Value, overlay: &'a mut Value, active: bool) -> Result<Self> {
+        let keys: Vec<_> = if active {
+            overlay
+                .as_object()
+                .context("table overlay")?
+                .keys()
+                .cloned()
+                .collect()
+        } else {
+            vec![]
+        };
+        ensure!(
+            keys.iter().all(|key| master.get(key).is_some()),
+            "swap requires source tables"
+        );
+        for key in &keys {
+            std::mem::swap(&mut master[key], &mut overlay[key]);
+        }
+        Ok(Self {
+            master,
+            overlay,
+            keys,
+        })
+    }
+}
+impl std::ops::Deref for SwappedMaster<'_> {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        self.master
+    }
+}
+impl Drop for SwappedMaster<'_> {
+    fn drop(&mut self) {
+        for key in &self.keys {
+            std::mem::swap(&mut self.master[key], &mut self.overlay[key]);
+        }
+    }
+}
+
+pub fn workshop_input(master: &Value) -> Value {
+    let names = [
+        "mstShop",
+        "mstShopRelease",
+        "mstShopReset",
+        "mstItem",
+        "mstSvt",
+        "mstConstant",
+        "mstConstantLong",
+        "mstCommonRelease",
+        "mstSetItem",
+        "mstEquip",
+        "mstSvtCoin",
+    ];
+    Value::Object(
+        names
+            .into_iter()
+            .filter_map(|n| master.get(n).map(|v| (n.into(), v.clone())))
+            .collect(),
+    )
+}
+
+pub fn compile(
+    master: &Value,
+    projection: &lsg_assets_master::Projection,
+    missions: &mission::Policy,
+    boosted: bool,
+    at: i64,
+    catalog: Option<(&summon_rules::Catalog, &[i64], &[i64])>,
+    quests: Option<&quest_view::Plan>,
+) -> Result<Value> {
+    let frozen = freeze(master, projection, missions, boosted, at, quests)?;
+    finish(&frozen, boosted, at, catalog)
+}
+
+pub(super) fn freeze(
+    master: &Value,
+    projection: &lsg_assets_master::Projection,
+    missions: &mission::Policy,
+    boosted: bool,
+    at: i64,
+    quests: Option<&quest_view::Plan>,
+) -> Result<Value> {
+    let mut names = projection.affected_tables();
+    if let Some(plan) = quests {
+        names.extend(plan.tables().cloned());
+    }
+    names.extend(quest_catalog::TABLES.iter().map(|s| (*s).to_owned()));
+    names.extend(
+        [
+            "mstEventMission",
+            "mstMasterMission",
+            "mstMasterMissionDisplayInfo",
+            "mstEventMissionAdd",
+            "mstMissionItemDisplay",
+            "mstGift",
+            "mstItem",
+            "mstEvent",
+            "mstEventCampaign",
+            "mstShop",
+            "mstShopRelease",
+            "mstShopReset",
+            "mstSvt",
+            "mstConstant",
+            "mstConstantLong",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    names.extend(
+        master
+            .as_object()
+            .context("master tables")?
+            .keys()
+            .filter(|n| n.starts_with("mstGacha"))
+            .cloned(),
+    );
+    let mut subset = Value::Object(
+        names
+            .into_iter()
+            .filter_map(|n| master.get(&n).map(|v| (n, v.clone())))
+            .collect(),
+    );
+    if let Some(plan) = quests {
+        plan.apply(&mut subset)?;
+    }
+    let (translated, _) = projection.project(master, &subset)?;
+    drop(subset);
+    let windowed = missions.master_windows(&translated, at)?;
+    drop(translated);
+    let economy = mission::project_economy(&windowed, boosted)?;
+    drop(windowed);
+    let workshop = if boosted {
+        workshop::boosted_master(&economy)?
+    } else {
+        economy.clone()
+    };
+    drop(economy);
+    let mut view = workshop;
+    quest_catalog::project(&mut view, master, boosted)?;
+    ensure!(
+        master.as_object().context("master object")?.len() < 441
+            || view.as_object().context("overlay object")?.len() < 441,
+        "projection must not duplicate the full master"
+    );
+    Ok(view)
+}
+pub(super) fn finish(
+    frozen: &Value,
+    boosted: bool,
+    at: i64,
+    catalog: Option<(&summon_rules::Catalog, &[i64], &[i64])>,
+) -> Result<Value> {
+    let mut view = workshop::project_master(frozen, at)?;
+    if let Some((catalog, active, weekly)) = catalog {
+        view = catalog.project_master(
+            &view,
+            active,
+            weekly,
+            at,
+            if boosted {
+                economy_rules::Economy::OfflineBoosted
+            } else {
+                economy_rules::Economy::Canonical
+            },
+        )?;
+    }
+    Ok(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_swaps_restore_after_a_rejected_case() -> Result<()> {
+        let mut master = json!({"mstItem":[1],"untouched":[2]});
+        let original = master.clone();
+        let mut overlay = json!({"mstItem":[3]});
+        let reject = |master: &mut Value, overlay: &mut Value| -> Result<()> {
+            let view = SwappedMaster::new(master, overlay, true)?;
+            ensure!(view["mstItem"] == json!([3]), "overlay did not activate");
+            ensure!(view["untouched"] == json!([2]), "source changed");
+            bail!("simulated rejected transaction")
+        };
+        assert!(reject(&mut master, &mut overlay).is_err());
+        assert_eq!(master, original);
+        assert_eq!(overlay, json!({"mstItem":[3]}));
+        {
+            let view = SwappedMaster::new(&mut master, &mut overlay, false)?;
+            assert_eq!(*view, original);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_overlay_does_not_partially_swap_tables() {
+        let mut master = json!({"a":[1]});
+        let mut overlay = json!({"a":[2],"missing":[3]});
+        assert!(SwappedMaster::new(&mut master, &mut overlay, true).is_err());
+        assert_eq!(master, json!({"a":[1]}));
+        assert_eq!(overlay, json!({"a":[2],"missing":[3]}));
+    }
+}

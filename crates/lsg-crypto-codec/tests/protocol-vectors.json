@@ -1,0 +1,38 @@
+{
+  "signatures": [
+    {
+      "fields": {
+        "authKey": "synthetic-test",
+        "userId": "7",
+        "num": "1"
+      },
+      "secret": "test-only-signer",
+      "expected": "d1HHhHsFKaCjICncLU6bQWQQ2z8="
+    }
+  ],
+  "cbc": [
+    {
+      "key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "iv": "0000000000000000000000000000000000000000000000000000000000000000",
+      "plain": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cipher": "c6227e7740b7e53b5cb77865278eab0726f62366d9aabad908936123a1fc8af3"
+    }
+  ],
+  "zlib": [
+    {
+      "plain": "c2FtcGxlIGludGVncmF0aW9uIDEyMw==",
+      "wire": "eJwrTswtyElVyMwrSU0vSizJzM9TMDQyBgBjDAf9"
+    }
+  ],
+  "cache_steps": [
+    {
+      "path": "/login/top",
+      "input": {
+        "cache": {}
+      },
+      "expected": {
+        "cache": {}
+      }
+    }
+  ]
+}

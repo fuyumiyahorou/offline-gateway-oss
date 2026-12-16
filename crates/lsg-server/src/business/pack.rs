@@ -1,0 +1,970 @@
+//! Offline compilation and read-only request-scoped model lookups.
+use super::*;
+use serde::de::DeserializeOwned;
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+pub(super) fn phone_master(root: &Path) -> Result<Value> {
+    let db = Connection::open_with_flags(
+        root.join("runtime_master.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    read(&Arc::new(Mutex::new(db)), "meta", &"core")
+}
+type Shared = Arc<Mutex<Connection>>;
+pub(super) enum Storage<'a> {
+    Write(&'a Connection),
+    Read(&'a Shared),
+    Evict,
+}
+pub(super) struct Index<K, V> {
+    pub(super) eager: BTreeMap<K, V>,
+    keys: BTreeMap<K, OnceLock<Box<V>>>,
+    source: Option<(Shared, &'static str)>,
+    touched: Mutex<Vec<K>>,
+}
+impl<K, V> Default for Index<K, V> {
+    fn default() -> Self {
+        BTreeMap::new().into()
+    }
+}
+impl<K, V> From<BTreeMap<K, V>> for Index<K, V> {
+    fn from(eager: BTreeMap<K, V>) -> Self {
+        Self {
+            eager,
+            keys: BTreeMap::new(),
+            source: None,
+            touched: Mutex::default(),
+        }
+    }
+}
+fn put(db: &Connection, kind: &str, key: &impl Serialize, value: &impl Serialize) -> Result<()> {
+    db.prepare_cached("INSERT INTO records VALUES(?,?,?)")?
+        .execute(rusqlite::params![
+            kind,
+            rmp_serde::to_vec(key)?,
+            rmp_serde::to_vec_named(value)?
+        ])?;
+    Ok(())
+}
+fn read<V: DeserializeOwned>(db: &Shared, kind: &str, key: &impl Serialize) -> Result<V> {
+    let bytes: Vec<u8> = db
+        .lock()
+        .map_err(|_| anyhow::anyhow!("pack unavailable"))?
+        .prepare_cached("SELECT payload FROM records WHERE kind=? AND id=?")?
+        .query_row((kind, rmp_serde::to_vec(key)?), |r| r.get(0))?;
+    Ok(rmp_serde::from_slice(&bytes)?)
+}
+impl<K: Serialize + DeserializeOwned + Ord + Clone, V: Serialize + DeserializeOwned> Index<K, V> {
+    pub(super) fn storage(&mut self, io: &Storage<'_>, name: &'static str) -> Result<()> {
+        match io {
+            Storage::Write(db) => {
+                for (k, v) in &self.eager {
+                    put(db, name, k, v)?;
+                }
+                put(db, "keys", &name, &self.eager.keys().collect::<Vec<_>>())?;
+            }
+            Storage::Read(db) => {
+                self.keys = read::<Vec<K>>(db, "keys", &name)?
+                    .into_iter()
+                    .map(|k| (k, OnceLock::new()))
+                    .collect();
+                self.source = Some(((*db).clone(), name));
+            }
+            Storage::Evict => {
+                for k in self
+                    .touched
+                    .get_mut()
+                    .map_err(|_| anyhow::anyhow!("pack cache"))?
+                    .drain(..)
+                {
+                    if let Some(cell) = self.keys.get_mut(&k) {
+                        cell.take();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn get(&self, k: &K) -> Option<&V> {
+        let Some((db, name)) = &self.source else {
+            return self.eager.get(k);
+        };
+        let cell = self.keys.get(k)?;
+        if cell.get().is_none() {
+            let v = read(db, name, k).ok()?;
+            if cell.set(Box::new(v)).is_ok() {
+                self.touched.lock().ok()?.push(k.clone());
+            }
+        }
+        cell.get().map(Box::as_ref)
+    }
+    pub(super) fn len(&self) -> usize {
+        self.eager.len() + self.keys.len()
+    }
+    pub(super) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.eager.keys().chain(self.keys.keys())
+    }
+    pub(super) fn owned(&self, k: &K) -> Result<V>
+    where
+        V: Clone,
+    {
+        if let Some((db, name)) = &self.source {
+            read(db, name, k)
+        } else {
+            self.eager.get(k).cloned().context("missing pack record")
+        }
+    }
+    pub(super) fn direct(&mut self, io: &Storage<'_>, name: &'static str) -> Result<()> {
+        if let Storage::Read(db) = io {
+            self.source = Some(((*db).clone(), name));
+            Ok(())
+        } else {
+            self.storage(io, name)
+        }
+    }
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.keys().filter_map(|k| Some((k, self.get(k)?)))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Header {
+    pub format: u32,
+    master: String,
+    mode: String,
+    pub lang: String,
+    pub projection: Value,
+    quest: Option<String>,
+    tables: Vec<String>,
+    panel: BTreeMap<i64, (i64, i64)>,
+}
+mod projection;
+pub fn repair_display(name: &str, rows: &mut Value, war: &Value) -> Result<()> {
+    match name {
+        "mstWarAdd" => projection::restore_terminal_rules(rows, war),
+        "mstTreasureDeviceLv" => projection::starter_locked_np_display(rows),
+        _ => anyhow::bail!("unexpected display table"),
+    }
+}
+#[derive(Clone)]
+pub(super) struct Pack {
+    pub(super) history: Option<Value>,
+    layer: Option<Arc<projection::Layer>>,
+    db: Shared,
+    pub(super) dir: PathBuf,
+    pub(super) identity: Value,
+    pub(super) quest: Option<String>,
+    tables: Vec<String>,
+}
+fn columns(row: &Value, columns: &str) -> Value {
+    Value::Object(
+        columns
+            .split_whitespace()
+            .filter_map(|k| Some((k.into(), row.get(k)?.clone())))
+            .collect(),
+    )
+}
+fn core(master: &Value) -> Result<Value> {
+    let mut map = json!({});
+    for (key, cols) in [
+        (
+            "mstQuest",
+            "id spotId type afterClear intervalHours displayHours",
+        ),
+        ("mstSpot", "id warId"),
+        ("mstWar", "id lastQuestId"),
+        ("mstQuestScriptMaterialNext", "questId"),
+        (
+            "mstSvt",
+            "id name type classId expType collectionNo combineMaterialId flag",
+        ),
+        ("mstGacha", "id name pickupId extraGroupId1 extraGroupId2"),
+        ("mstGachaPickupCollateralGroup", "id gachaId"),
+        ("mstConstant", "name value"),
+        ("mstConstantLong", "name value"),
+    ] {
+        let mut list = Vec::new();
+        for row in rows(master, key)? {
+            if key == "mstQuest" && !matches!(row["type"].as_i64(), Some(1 | 5)) {
+                continue;
+            }
+            list.push(columns(row, cols));
+        }
+        map[key] = Value::Array(list.into());
+    }
+    for (table, cols) in [
+        ("mstItem", "id name type maxNum value"),
+        (
+            "mstSvtLimit",
+            "svtId limitCount hpBase atkBase hpMax atkMax lvMax rarity strParam",
+        ),
+    ] {
+        map[table] = Value::Array(
+            rows(master, table)?
+                .iter()
+                .filter(|r| table != "mstSvtLimit" || r["limitCount"] == 0)
+                .map(|r| columns(r, cols))
+                .collect(),
+        );
+    }
+    map["npcSvtFollower"] = Value::Array(
+        rows(master, "npcSvtFollower")?
+            .iter()
+            .filter(|r| r["id"] == 1)
+            .cloned()
+            .collect(),
+    );
+    map["npcFollower"] = Value::Array(
+        rows(master, "npcFollower")?
+            .iter()
+            .filter(|r| {
+                r["questId"] == teaching_support::QUEST || r["id"] == teaching_support::WRAPPER
+            })
+            .cloned()
+            .collect(),
+    );
+    Ok(map)
+}
+fn dynamic(name: &str) -> bool {
+    name.starts_with("mstGacha")
+        || matches!(
+            name,
+            "mstShop"
+                | "mstShopRelease"
+                | "mstEventMission"
+                | "mstMasterMission"
+                | "mstMasterMissionDisplayInfo"
+                | "mstConstant"
+        )
+}
+pub fn build(config: &Config, dir: &Path) -> Result<()> {
+    ensure!(
+        config.business.runtime_pack.is_none(),
+        "build requires source config"
+    );
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("runtime_master.sqlite");
+    ensure!(!path.exists(), "use a new pack directory");
+    let mut g = Gateway::load(config)?;
+    let mut db = Connection::open(dir.join("building.sqlite"))?;
+    db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=-65536; CREATE TABLE records(kind TEXT,id BLOB,payload BLOB NOT NULL,PRIMARY KEY(kind,id));")?;
+    let tx = db.transaction()?;
+    let proj = lsg_assets_master::Projection::load(
+        &config.language.profile,
+        &g.master_sha256,
+        &config.language.patch,
+        &config.language.glossary,
+    )?;
+    let tables = g.master.as_object().context("tables")?;
+    let header = Header {
+        format: 3,
+        master: g.master_sha256.clone(),
+        mode: config.business.economy.clone(),
+        lang: config.language.profile.clone(),
+        projection: proj.identity.clone(),
+        quest: g
+            .story_engine
+            .as_ref()
+            .and_then(story_engine::Engine::client_projection)
+            .map(|p| p.identity().into()),
+        tables: tables.keys().cloned().collect(),
+        panel: std::mem::take(&mut g.panel_quests),
+    };
+    for (k, v) in tables {
+        put(&tx, "table", k, v)?;
+    }
+    for (name, key) in [
+        ("mstCommonRelease", "id"),
+        ("mstGift", "id"),
+        ("mstSvtLimit", "svtId"),
+        ("mstGachaPickup", "id"),
+        ("mstGachaExtraGift", "gachaId"),
+        ("mstQuest", "id"),
+        ("mstQuestPhase", "questId"),
+        ("mstQuestPhaseDetail", "questId"),
+        ("mstQuestRelease", "questId"),
+        ("mstEventQuest", "questId"),
+        ("mstQuestGroup", "questId"),
+        ("mstSvt", "id"),
+        ("mstSpot", "id"),
+        ("mstQuestAdd", "questId"),
+        ("mstQuestPhaseIndividuality", "questId"),
+        ("mstSkill", "id"),
+        ("mstSvtPassiveSkill", "svtId"),
+        ("mstSvtSkill", "svtId"),
+        ("mstSvtSkillAdd", "svtId"),
+        ("mstSvtLimitAdd", "svtId"),
+        ("mstSvtTreasureDevice", "svtId"),
+        ("mstSvtIndividuality", "svtId"),
+        ("mstSvtTreasureDeviceAdd", "svtId"),
+        ("mstSvtSkillRelease", "svtId"),
+        ("mstSvtTreasureDeviceRelease", "svtId"),
+        ("mstSvtAppendPassiveSkill", "svtId"),
+        ("npcFollower", "questId"),
+        ("npcSvtFollower", "id"),
+    ] {
+        let mut groups = BTreeMap::<i64, Vec<&Value>>::new();
+        for r in g.master[name].as_array().into_iter().flatten() {
+            if let Some(id) = r[key].as_i64() {
+                groups.entry(id).or_default().push(r);
+            }
+        }
+        for (k, v) in groups {
+            put(&tx, name, &k, &v)?;
+        }
+    }
+    // Reuse canonical bytes directly across account/day changes. Chunk large
+    // tables so the runtime never has to materialize a whole SQLite blob.
+    tx.execute_batch("CREATE TABLE canonical(name TEXT,part INTEGER,data BLOB NOT NULL,PRIMARY KEY(name,part)) WITHOUT ROWID;")?;
+    let at = stamp()?;
+    let quests = g
+        .story_engine
+        .as_ref()
+        .and_then(story_engine::Engine::client_projection);
+    let boosted = config.business.economy == "offline_boosted";
+    let frozen = master_view::freeze(&g.master, &proj, &g.missions, boosted, at, quests)?;
+    // The untranslated view includes structural edits. Reapplying a dictionary
+    // always starts here, never from a previously translated string.
+    let source = master_view::freeze(
+        &g.master,
+        &lsg_assets_master::Projection::identity_only(Value::Null),
+        &g.missions,
+        boosted,
+        at,
+        quests,
+    )?;
+    put(&tx, "meta", &"glossary", &proj.dictionary())?;
+    put(&tx, "meta", &"patch_index", &proj.patch_index())?;
+    for name in tables.keys() {
+        if let Some(rows) = proj.patch_table(name) {
+            put(&tx, "patch", name, rows)?;
+        }
+    }
+    for (name, table) in tables {
+        if let Some(raw) = source.get(name) {
+            put(&tx, "structural", name, raw)?;
+        }
+        let table = frozen.get(name).unwrap_or(table);
+        if dynamic(name) {
+            put(&tx, "window", name, table)?;
+        }
+        let mut bytes = Vec::new();
+        lsg_crypto_codec::master_stream::write_canonical(&mut bytes, table)?;
+        for (i, chunk) in bytes.chunks(65536).enumerate() {
+            tx.prepare_cached("INSERT INTO canonical VALUES(?,?,?)")?
+                .execute((name, i as i64, chunk))?;
+        }
+    }
+    drop(source);
+    drop(frozen);
+    eprintln!("master indexed");
+    put(&tx, "meta", &"header", &header)?;
+    put(&tx, "meta", &"core", &core(&g.master)?)?;
+    put(&tx, "meta", &"missions", &g.missions)?;
+    put(&tx, "meta", &"names", &g.battle_names)?;
+    put(&tx, "meta", &"spells", &g.command_spells)?;
+    put(&tx, "meta", &"summon", &g.summon_catalog)?;
+    put(&tx, "meta", &"shop", &g.workshop_master)?;
+    if let Some(e) = &mut g.battle_engine {
+        e.storage(&Storage::Write(&tx))?;
+    }
+    put(&tx, "meta", &"battle", &g.battle_engine)?;
+    if let Some(e) = &mut g.story_engine {
+        e.storage(&Storage::Write(&tx))?;
+    }
+    eprintln!("models indexed");
+    g.managed_projection = Some(Arc::new(proj));
+    g.streaming = true;
+    for i in 0..g.slots.len() {
+        g.title_slot = Some(i);
+        g.gamedata(&Fields::new(), at)?;
+        let (pin, wire) = g.master_wire.as_ref().context("wire")?;
+        let dest = dir.join(format!("{pin}.wire"));
+        std::fs::copy(wire, dest)?;
+    }
+    let plan = g
+        .story_engine
+        .as_mut()
+        .and_then(story_engine::Engine::take_plan);
+    put(&tx, "meta", &"plan", &plan)?;
+    put(&tx, "meta", &"story", &g.story_engine)?;
+    tx.commit()?;
+    drop(db);
+    std::fs::rename(dir.join("building.sqlite"), path)?;
+    Ok(())
+}
+struct Catalogue {
+    db: Shared,
+    cells: BTreeMap<String, OnceLock<Value>>,
+}
+impl std::fmt::Debug for Catalogue {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("runtime catalogue")
+    }
+}
+impl serde_json::Lookup for Catalogue {
+    fn group(&self, name: &str, id: i64) -> serde_json::Result<Value> {
+        query_group(&self.db, name, [id]).map_err(|e| serde::de::Error::custom(e.to_string()))
+    }
+    fn lookup(&self, k: &str) -> Option<&Value> {
+        let cell = self.cells.get(k)?;
+        Some(cell.get_or_init(|| read(&self.db, "table", &k).unwrap_or(Value::Null)))
+    }
+}
+impl Pack {
+    fn catalogue(&self) -> Arc<Catalogue> {
+        Arc::new(Catalogue {
+            db: self.db.clone(),
+            cells: self
+                .tables
+                .iter()
+                .map(|k| (k.clone(), OnceLock::new()))
+                .collect(),
+        })
+    }
+    pub(super) fn load(config: &Config, dir: &Path) -> Result<Gateway> {
+        let conn = Connection::open_with_flags(
+            dir.join("runtime_master.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        conn.execute_batch("PRAGMA cache_size=-512; PRAGMA query_only=ON")?;
+        let db = Arc::new(Mutex::new(conn));
+        let h: Header = read(&db, "meta", &"header")?;
+        ensure!(
+            h.format == 3 && h.lang == config.language.profile && h.mode == config.business.economy,
+            "runtime profile mismatch"
+        );
+        let bundled = db.lock().map_err(|_| anyhow::anyhow!("pack"))?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM records WHERE kind='meta' AND id=?)",
+            [rmp_serde::to_vec("history")?],
+            |row| row.get::<_, bool>(0),
+        )?;
+        ensure!(
+            bundled == config.business.historical_events,
+            "history switch and runtime must match"
+        );
+        let history = if bundled {
+            let data: Value = read(&db, "meta", &"history")?;
+            historical::validate(&data)?;
+            Some(data)
+        } else {
+            None
+        };
+        let mut battle: Option<battle_engine::Engine> = read(&db, "meta", &"battle")?;
+        if let Some(e) = &mut battle {
+            e.storage(&Storage::Read(&db))?;
+            e.apply_admission(config.business.economy == "offline_boosted");
+        }
+        let story = None;
+        let slots = Gateway::load_slots(config)?;
+        let active_slot = if config.assets.micro
+            && !slots.is_empty()
+            && metadata(&slots[0].hot, "a25:primary")?.is_some()
+        {
+            Some(0)
+        } else {
+            None
+        };
+        Ok(Gateway {
+            config: config.clone(),
+            slots,
+            master_sha256: h.master,
+            master: Arc::new(read(&db, "meta", &"core")?),
+            panel_quests: h.panel,
+            missions: read(&db, "meta", &"missions")?,
+            battle_names: read(&db, "meta", &"names")?,
+            command_spells: read(&db, "meta", &"spells")?,
+            summon_catalog: read(&db, "meta", &"summon")?,
+            battle_engine: battle.map(|e| e.with_difficulty(&config.business.difficulty)),
+            story_engine: story,
+            workshop_master: None,
+            managed_projection: None,
+            active_slot,
+            title_slot: None,
+            pending_delivery: None,
+            master_wire: None,
+            streaming: false,
+            pack: Some(Self {
+                history,
+                layer: None,
+                db,
+                dir: dir.into(),
+                identity: h.projection,
+                quest: h.quest,
+                tables: h.tables,
+            }),
+        })
+    }
+}
+impl Gateway {
+    pub(super) fn dispatch(
+        &mut self,
+        path: &str,
+        raw: &str,
+        retirement: Option<i64>,
+    ) -> Result<Value> {
+        let Some(pack) = &self.pack else {
+            return self.execute_operation(path, raw, retirement);
+        };
+        if let Some(e) = &mut self.battle_engine {
+            e.storage(&Storage::Evict)?;
+        }
+        if story_engine::ROUTES.contains(&path) || story_routes::ROUTES.contains(&path) {
+            self.story_engine = read(&pack.db, "meta", &"story")?;
+            if let Some(e) = &mut self.story_engine {
+                e.storage(&Storage::Read(&pack.db))?;
+            }
+        }
+        let mut extra = self.request_tables(pack, path, raw)?;
+        if let Some(data) = &pack.history {
+            extra["_history"] = data.clone();
+        }
+        if matches!(
+            path,
+            "/shop/purchase" | "/shop/resetPurchaseNum" | "/coinRoom/put"
+        ) {
+            self.workshop_master = read(&pack.db, "meta", &"shop")?;
+            if let (Some(view), Some(data)) = (&mut self.workshop_master, &pack.history) {
+                view["_history"] = data.clone();
+            }
+        }
+        let master = Arc::make_mut(&mut self.master);
+        let map = master.as_object_mut().context("master")?;
+        map.set_lookup(Some(pack.catalogue()));
+        let mut old = Vec::new();
+        if extra.get("_canonical").is_some() {
+            extra.as_object_mut().unwrap().remove("_canonical");
+            for (k, v) in std::mem::take(map).into_iter() {
+                old.push((k, Some(v)));
+            }
+            map.set_lookup(Some(pack.catalogue()));
+        }
+
+        for (k, v) in extra.as_object_mut().context("request tables")? {
+            let prior = master
+                .as_object_mut()
+                .context("master")?
+                .insert(k.clone(), v.take());
+            old.push((k.clone(), prior));
+        }
+        let result = self.execute_operation(path, raw, retirement);
+        let master = Arc::make_mut(&mut self.master)
+            .as_object_mut()
+            .context("master")?;
+        master.set_lookup(None);
+        for (k, v) in old.into_iter().rev() {
+            if let Some(v) = v {
+                master.insert(k, v);
+            } else {
+                master.remove(&k);
+            }
+        }
+        self.workshop_master = None;
+        self.story_engine = None;
+        result
+    }
+}
+
+pub(super) fn group(source: &Value, table: &str, id: i64) -> Result<Vec<Value>> {
+    if let Some(c) = source.as_object().and_then(|o| o.source()) {
+        let Value::Array(items) = c.group(table, id)? else {
+            bail!("invalid group")
+        };
+        return Ok(items.into_vec());
+    }
+    Ok(rows(source, table)?
+        .iter()
+        .filter(|r| r["id"] == id)
+        .cloned()
+        .collect())
+}
+// The mobile core only retains main and equipment quests. A chapter Free
+// quest can require another Free quest (e.g. Intro 93000007 -> 93000009).
+// Load its definition for the release check, never its phases or rewards.
+fn load_free_prerequisites(db: &Shared, map: &mut Value) -> Result<()> {
+    let mut targets = BTreeSet::new();
+    for release in rows(map, "mstQuestRelease")? {
+        if release["type"] == 1
+            && release["value"] == 0
+            && release["openLimit"] == 0
+            && let Some(id) = release["targetId"].as_i64()
+        {
+            targets.insert(id);
+        }
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let quests = rows_mut(map, "mstQuest")?;
+    for quest in quests.iter() {
+        if let Some(id) = quest["id"].as_i64() {
+            targets.remove(&id);
+        }
+    }
+    if !targets.is_empty() {
+        let extra = query_group(db, "mstQuest", targets)?;
+        quests.extend(
+            extra
+                .as_array()
+                .context("prerequisites")?
+                .iter()
+                .filter(|q| q["type"] == 2)
+                .cloned(),
+        );
+    }
+    Ok(())
+}
+
+fn query_group(db: &Shared, table: &str, ids: impl IntoIterator<Item = i64>) -> Result<Value> {
+    let db = db.lock().map_err(|_| anyhow::anyhow!("pack unavailable"))?;
+    let mut query = db.prepare_cached("SELECT payload FROM records WHERE kind=? AND id=?")?;
+    let mut values = Vec::new();
+    for id in ids.into_iter().collect::<BTreeSet<_>>() {
+        if let Some(payload) = query
+            .query_row((table, rmp_serde::to_vec(&id)?), |r| r.get::<_, Vec<u8>>(0))
+            .optional()?
+        {
+            values.extend(rmp_serde::from_slice::<Vec<Value>>(&payload)?);
+        }
+    }
+    Ok(Value::Array(values.into()))
+}
+impl Pack {
+    fn group(&self, table: &str, ids: impl IntoIterator<Item = i64>) -> Result<Value> {
+        query_group(&self.db, table, ids)
+    }
+    pub(super) fn tables(&self, list: &str) -> Result<Value> {
+        let mut map = json!({});
+        for k in list.split_whitespace() {
+            if self.tables.iter().any(|name| name == k) {
+                map[k] = read(&self.db, "table", &k)?;
+            }
+        }
+        Ok(map)
+    }
+    pub(super) fn draw(&self, gid: i64, pickup: i64) -> Result<Value> {
+        let mut result = self.tables("mstSvtCoin")?;
+        result["mstGachaExtraGift"] = self.group("mstGachaExtraGift", [gid])?;
+        result["mstGachaPickup"] = self.group("mstGachaPickup", [pickup])?;
+        let ids = ["mstGachaExtraGift", "mstGachaPickup"]
+            .into_iter()
+            .flat_map(|t| training::list(&result, t))
+            .filter_map(|r| r["giftId"].as_i64());
+        result["mstGift"] = self.group("mstGift", ids)?;
+        Ok(result)
+    }
+}
+impl Gateway {
+    fn request_tables(&self, p: &Pack, path: &str, raw: &str) -> Result<Value> {
+        match path {
+            "/login/top"
+            | "/home/top"
+            | "/gamedata/top"
+            | "/checkDateVersion/check"
+            | "/continue/input"
+            | "/continue/decide"
+            | "/continue/prepare"
+            | "/signup/top"
+            | "/account/regist"
+            | "/present/list"
+            | "/mission/top"
+            | "/mission/list" => Ok(json!({})),
+            "/present/receive" => p.tables("mstSvtExp mstCommandCode"),
+            "/gacha/draw" => {
+                let f = lsg_crypto_codec::parse_form(raw)?;
+                let gid = number(&f, "gachaId")?;
+                if gid == 1 || gid == 101 {
+                    return Ok(json!({"_canonical":true}));
+                }
+                let pickup = training::list(&self.master, "mstGacha")
+                    .find(|r| r["id"] == gid)
+                    .and_then(|r| r["pickupId"].as_i64())
+                    .unwrap_or(0);
+                p.draw(gid, pickup)
+            }
+            "/card/combine" => {
+                let f = lsg_crypto_codec::parse_form(raw)?;
+                let id = number(&f, "baseUserSvtId")?;
+                let mut ids = array_field(&f, "materialUserSvtIds")?;
+                ensure!(ids.len() <= 20, "training batch");
+                ids.push(json!(id));
+                let mut v=p.tables("mstClass mstCombineMaterial mstCombineQp mstEventSvt mstSvtExceed mstSvtExp mstSvtRarity")?;
+                let cards = self
+                    .slots
+                    .iter()
+                    .flat_map(|slot| training::list(&slot.tables, "userSvt"))
+                    .filter(|r| ids.contains(&r["id"]))
+                    .filter_map(|r| r["svtId"].as_i64());
+                v["mstSvtLimit"] = p.group("mstSvtLimit", cards)?;
+                Ok(v)
+            }
+            "/battle/setup" | "/battle/result" => self.encounter_tables(p, path, raw),
+            _ => Ok(json!({"_canonical":true})),
+        }
+    }
+}
+
+// The lender's instance IDs are local to its save. Resolve them before
+// merging master IDs with the borrower's deck, including the equipped CE.
+fn support_actors(tables: &Value, fields: &Fields) -> Result<BTreeSet<i64>> {
+    let deck = number(fields, "followerSupportDeckId")?;
+    let class = number(fields, "followerClassId")?;
+    let mut ids = BTreeSet::new();
+    let mut include = |leader: &Value| {
+        for id in [&leader["userSvtId"], &leader["equipTarget1"]["userSvtId"]] {
+            if let Some(id) = id.as_i64().filter(|id| *id != 0) {
+                ids.insert(id);
+            }
+        }
+    };
+    if deck == 0 {
+        // The actual quest mapping and eligibility are checked by battle_support::select.
+        let idx = number(fields, "recommendSupportIdx")?;
+        for row in training::list(tables, "userRecommendSupport").filter(|r| r["idx"] == idx) {
+            include(&row["userSvtLeaderInfo"]);
+        }
+    } else {
+        for row in training::list(tables, "userSvtLeader")
+            .filter(|r| r["supportDeckId"] == deck && r["classId"] == class)
+        {
+            include(row);
+        }
+    }
+    Ok(training::list(tables, "userSvt")
+        .filter(|r| r["id"].as_i64().is_some_and(|id| ids.contains(&id)))
+        .filter_map(|r| r["svtId"].as_i64())
+        .collect())
+}
+
+impl Gateway {
+    fn encounter_tables(&self, p: &Pack, path: &str, raw: &str) -> Result<Value> {
+        let f = lsg_crypto_codec::parse_form(raw)?;
+        let uid = number(&f, "userId")?;
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.identity.user_id as i64 == uid)
+            .context("account")?;
+        let t = &slot.tables;
+        let quest = if path == "/battle/setup" {
+            number(&f, "questId")?
+        } else if t["battle"].as_array().is_some_and(|rows| rows.is_empty()) {
+            // A committed result clears the battle. Let the authenticated
+            // operation ledger handle retries and reject unmatched requests.
+            return Ok(json!({"_canonical":true}));
+        } else {
+            t["battle"][0]["questId"].as_i64().context("active quest")?
+        };
+        let mut map = json!({});
+        let skills = {
+            let db =
+                p.db.lock()
+                    .map_err(|_| anyhow::anyhow!("pack unavailable"))?;
+            let mut stmt = db.prepare_cached("SELECT id FROM records WHERE kind='mstSkill'")?;
+            stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?
+                .map(|row| Ok(rmp_serde::from_slice::<i64>(&row?)?))
+                .collect::<Result<Vec<_>>>()?
+        };
+        map["skillIds"] = Value::Array(skills.into_iter().map(Value::from).collect());
+        // Welfare aliases persist their public ID, but settlement reads the
+        // original daily quest's final phase and reward definitions.
+        let mut qs = BTreeSet::from([quest, quest_catalog::source(quest)]);
+        let phase = p.group("mstQuestPhase", qs.iter().copied())?;
+        for row in phase.as_array().context("phases")? {
+            for v in [&row["questSelect"], &row["script"]["questSelect"]] {
+                qs.extend(v.as_array().into_iter().flatten().filter_map(Value::as_i64));
+            }
+        }
+        for name in [
+            "mstQuestGroup",
+            "mstQuestPhase",
+            "mstQuestPhaseDetail",
+            "mstQuestRelease",
+            "mstQuestPhaseIndividuality",
+            "mstQuestAdd",
+            "npcFollower",
+        ] {
+            map[name] = p.group(name, qs.iter().copied())?;
+        }
+        map["mstEventQuest"] = p.group("mstEventQuest", qs.iter().copied().chain([0]))?;
+        let mut quests = p.group("mstQuest", qs.iter().copied())?;
+        quests.as_array_mut().context("quests")?.extend(
+            training::list(&self.master, "mstQuest")
+                .filter(|r| !qs.contains(&r["id"].as_i64().unwrap_or(0)))
+                .cloned(),
+        );
+        map["mstQuest"] = quests;
+        load_free_prerequisites(&p.db, &mut map)?;
+        let mut actors = BTreeSet::new();
+        let deck = training::list(t, "userDeck")
+            .find(|r| r["id"] == t["userGame"][0]["activeDeckId"])
+            .context("deck")?;
+        let event_decks = training::list(t, "userEventDeck").filter(|row| {
+            p.history.as_ref().is_some_and(|families| {
+                families.as_array().is_some_and(|fs| {
+                    fs.iter()
+                        .any(|f| training::list(f, "quests").any(|q| q["id"] == quest))
+                })
+            }) && row["userId"] == uid
+                && row["eventId"] == 0
+        });
+        let ids: BTreeSet<_> = std::iter::once(deck)
+            .chain(event_decks)
+            .flat_map(|row| training::list(&row["deckInfo"], "svts"))
+            .flat_map(|r| {
+                std::iter::once(&r["userSvtId"])
+                    .chain(r["userSvtEquipIds"].as_array().into_iter().flatten())
+            })
+            .filter_map(Value::as_i64)
+            .collect();
+        actors.extend(
+            training::list(t, "userSvt")
+                .filter(|r| r["id"].as_i64().is_some_and(|id| ids.contains(&id)))
+                .filter_map(|r| r["svtId"].as_i64()),
+        );
+        actors.extend(
+            training::list(&t["battle"][0]["battleInfo"], "userSvt")
+                .filter_map(|r| r["svtId"].as_i64()),
+        );
+        if path == "/battle/setup"
+            && matches!(number(&f, "followerType")?, 0..=2)
+            && let lender = number(&f, "followerId")?
+            && lender > 0
+            && lender != uid
+            && let Some(other) = self
+                .slots
+                .iter()
+                .find(|s| s.identity.user_id == lender as u64)
+        {
+            actors.extend(support_actors(&other.tables, &f)?);
+        }
+        let followers = training::list(&map, "npcFollower")
+            .filter_map(|r| r["leaderSvtId"].as_i64())
+            .chain([1]);
+        map["npcSvtFollower"] = p.group("npcSvtFollower", followers)?;
+        actors.extend(training::list(&map, "npcSvtFollower").filter_map(|r| r["svtId"].as_i64()));
+        for name in [
+            "mstSvtSkill",
+            "mstSvtSkillAdd",
+            "mstSvtSkillRelease",
+            "mstSvtPassiveSkill",
+            "mstSvtLimitAdd",
+            "mstSvtAppendPassiveSkill",
+            "mstSvtIndividuality",
+            "mstSvtTreasureDevice",
+            "mstSvtTreasureDeviceAdd",
+            "mstSvtTreasureDeviceRelease",
+        ] {
+            map[name] = p.group(name, actors.iter().copied())?;
+        }
+        let mut svts = p.group("mstSvt", actors.iter().copied())?;
+        svts.as_array_mut().context("servants")?.extend(
+            training::list(&self.master, "mstSvt")
+                .filter(|r| !actors.contains(&r["id"].as_i64().unwrap_or(0)))
+                .cloned(),
+        );
+        map["mstSvt"] = svts;
+        map["mstItem"] = read(&p.db, "table", &"mstItem")?;
+        Ok(map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_support_loads_the_selected_servant_and_equipment() -> Result<()> {
+        let tables = json!({
+            "userSvt": [{"id":1,"svtId":201300},{"id":2,"svtId":9400340},{"id":3,"svtId":800100}],
+            "userSvtLeader": [
+                {"classId":0,"supportDeckId":1,"userSvtId":1,"equipTarget1":{"userSvtId":2}},
+                {"classId":0,"supportDeckId":3,"userSvtId":3},
+                {"classId":1,"supportDeckId":1,"userSvtId":3}
+            ],
+            "userRecommendSupport":[{"idx":2,"userSvtLeaderInfo":{"userSvtId":3}}]
+        });
+        let mut f: Fields = serde_json::from_value(json!({
+            "followerClassId":0,"followerSupportDeckId":1,"recommendSupportIdx":2
+        }))?;
+        assert_eq!(
+            support_actors(&tables, &f)?,
+            BTreeSet::from([201300, 9400340])
+        );
+        f.insert("followerSupportDeckId".into(), json!(0));
+        assert_eq!(support_actors(&tables, &f)?, BTreeSet::from([800100]));
+        f.insert("recommendSupportIdx".into(), json!(9));
+        assert!(support_actors(&tables, &f)?.is_empty());
+        Ok(())
+    }
+    fn db() -> Result<Shared> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE records(kind TEXT,id BLOB,payload BLOB,PRIMARY KEY(kind,id));",
+        )?;
+        Ok(Arc::new(Mutex::new(db)))
+    }
+    #[test]
+    fn packed_intro_requires_actual_danger_zone_clear() -> Result<()> {
+        let db = db()?;
+        let prerequisite = json!([{"id":93000009,"spotId":10007,"type":2,"afterClear":1,
+            "intervalHours":0,"displayHours":0}]);
+        db.lock().unwrap().execute(
+            "INSERT INTO records VALUES('mstQuest',?,?)",
+            (
+                rmp_serde::to_vec(&93000009i64)?,
+                rmp_serde::to_vec(&prerequisite)?,
+            ),
+        )?;
+        let mut map = json!({
+            "mstSpot":[{"id":10007,"warId":100}],
+            "mstQuest":[{"id":93000007,"type":2,"spotId":10007,"flag":549755813888i64}],
+            "mstQuestPhase":[{"questId":93000007,"phase":1}],
+            "mstQuestRelease":[{"questId":93000007,"type":1,"targetId":93000009,"value":0,"openLimit":0}]
+        });
+        let mut tables = json!({"userGame":[{"userId":1}],"tblUserGame":[{"userId":1}],
+            "userQuest":[{"userId":1,"questId":93000009,"questPhase":1,"clearNum":1,"status":0,"expireAt":0}]});
+        let check = |m: &Value, t: &Value| -> Result<Value> {
+            Ok(
+                main_release::Gate::new(m)?.observe_free(t, 1, 93000007, 1, 1)?["predicate_value"]
+                    .clone(),
+            )
+        };
+        assert!(check(&map, &tables)?.is_null());
+        load_free_prerequisites(&db, &mut map)?;
+        load_free_prerequisites(&db, &mut map)?;
+        assert_eq!(rows(&map, "mstQuest")?.len(), 2);
+        assert_eq!(check(&map, &tables)?, true);
+        tables["userQuest"][0]["clearNum"] = json!(0);
+        assert_eq!(check(&map, &tables)?, false);
+        tables["userQuest"] = json!([]);
+        assert!(check(&map, &tables)?.is_null());
+        Ok(())
+    }
+    #[test]
+    fn lazy_index_releases_only_loaded_rows() -> Result<()> {
+        let db = db()?;
+        let mut source: Index<i64, Value> =
+            BTreeMap::from([(1, json!({"phase":3})), (2, json!({}))]).into();
+        source.storage(&Storage::Write(&db.lock().unwrap()), "models")?;
+        let mut reader = Index::<i64, Value>::default();
+        reader.storage(&Storage::Read(&db), "models")?;
+        assert!(reader.keys.values().all(|v| v.get().is_none()));
+        assert_eq!(reader.get(&1).unwrap()["phase"], 3);
+        assert!(reader.get(&3).is_none());
+        assert!(reader.keys[&2].get().is_none());
+        reader.storage(&Storage::Evict, "models")?;
+        assert!(reader.keys[&1].get().is_none());
+        assert_eq!(reader.get(&1), source.get(&1));
+        Ok(())
+    }
+    #[test]
+    fn grouped_queries_are_sparse_and_deduplicated() -> Result<()> {
+        let db = db()?;
+        put(&db.lock().unwrap(), "gift", &7, &json!([{"id":7},{"id":7}]))?;
+        let rows = query_group(&db, "gift", [7, 7, 9])?;
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        Ok(())
+    }
+}

@@ -1,0 +1,273 @@
+//! Mutable dictionaries produce private, immutable sparse layers. The last
+//! reader drops the old layer. Never edit a file backing a mapped response.
+use super::*;
+use lsg_crypto_codec::master_stream::{encode_stream, write_canonical};
+use std::io::Write;
+
+// The first Starter NP reveal renders the locked side at level zero. The
+// client looks up its short description by (treaureDeviceId, lv), even
+// for the unknown NP. Keep this display row out of the battle master.
+pub(super) fn starter_locked_np_display(view: &mut Value) -> Result<()> {
+    let rows = view.as_array_mut().context("NP level table")?;
+    let locked = |r: &&Value| r["treaureDeviceId"] == 800100;
+    if rows.iter().filter(locked).any(|r| r["lv"] == 0) {
+        return Ok(());
+    }
+    if let Some(mut row) = rows
+        .iter()
+        .filter(locked)
+        .find(|r| r["lv"] == 1 && r["detailId"] == 800100)
+        .cloned()
+    {
+        row["lv"] = json!(0);
+        rows.push(row);
+    }
+    Ok(())
+}
+
+#[test]
+fn starter_display_only_extends_the_locked_np_once() -> Result<()> {
+    let original = json!([{"treaureDeviceId":800100,"lv":1,"detailId":800100},
+        {"treaureDeviceId":800101,"lv":1,"detailId":800101}]);
+    let mut view = original.clone();
+    starter_locked_np_display(&mut view)?;
+    starter_locked_np_display(&mut view)?;
+    let mut expected = original;
+    expected
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"treaureDeviceId":800100,"lv":0,"detailId":800100}));
+    assert_eq!(view, expected);
+    Ok(())
+}
+
+// Replay-map projections in older packs replaced mstWarAdd with replay rows.
+// Preserve those rows and recover the native terminal visibility conditions.
+pub(super) fn restore_terminal_rules(view: &mut Value, source: &Value) -> Result<()> {
+    let rows = view.as_array_mut().context("terminal rules")?;
+    for rule in source.as_array().context("source terminal rules")? {
+        if rule["type"] == 15
+            && matches!(rule["warId"].as_i64(), Some(8395 | 40501))
+            && !rows.iter().any(|r| {
+                r["warId"] == rule["warId"]
+                    && r["type"] == rule["type"]
+                    && r["priority"] == rule["priority"]
+            })
+        {
+            rows.push(rule.clone());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_rules_retain_replay_and_do_not_duplicate() -> Result<()> {
+    let mut view = json!([{"warId":777,"type":7}]);
+    let source = json!([{"warId":40501,"type":15,"priority":1,"targetId":4000426},
+        {"warId":8395,"type":15,"priority":1,"targetId":10145401},
+        {"warId":8395,"type":3,"priority":2}]);
+    restore_terminal_rules(&mut view, &source)?;
+    restore_terminal_rules(&mut view, &source)?;
+    assert_eq!(view.as_array().unwrap().len(), 3);
+    assert_eq!(view[0]["warId"], 777);
+    assert_eq!(view[1]["targetId"], 4000426);
+    assert_eq!(view[2]["targetId"], 10145401);
+    Ok(())
+}
+pub(super) struct Layer {
+    dir: tempfile::TempDir,
+    names: BTreeSet<String>,
+}
+impl Pack {
+    pub(in crate::business) fn dictionary(
+        &self,
+        file: &Path,
+    ) -> Result<lsg_assets_master::Projection> {
+        let patch = read(&self.db, "meta", &"patch_index")?;
+        lsg_assets_master::Projection::with_dictionary(
+            patch,
+            self.identity["patch_sha256"]
+                .as_str()
+                .context("Chinese pack")?,
+            file,
+        )
+    }
+    pub(in crate::business) fn reproject(
+        &mut self,
+        next: &lsg_assets_master::Projection,
+        cache: &Path,
+    ) -> Result<usize> {
+        ensure!(
+            self.identity["patch_sha256"] == next.identity["patch_sha256"],
+            "patch differs: rebuild pack"
+        );
+        let base: Value = read(&self.db, "meta", &"glossary")?;
+        let names = next.changed_tables(&base)?;
+        std::fs::create_dir_all(cache)?;
+        let dir = tempfile::tempdir_in(cache)?;
+        let mut count = 0;
+        for name in &names {
+            ensure!(
+                self.tables.contains(name)
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "unknown dictionary table"
+            );
+            let mut source = json!({});
+            source[name] = read(&self.db, "table", name)?;
+            let mut view = source.clone();
+            let structural: Option<Vec<u8>> = self
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("pack"))?
+                .query_row(
+                    "SELECT payload FROM records WHERE kind='structural' AND id=?",
+                    [rmp_serde::to_vec(name)?],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(bytes) = structural {
+                view[name] = rmp_serde::from_slice(&bytes)?;
+            }
+            let mut scoped = next.for_table(name);
+            if scoped.patch_table(name).is_some() {
+                scoped.set_patch_table(name, read(&self.db, "patch", name)?);
+            }
+            let (translated, n) = scoped.project(&source, &view)?;
+            count += n;
+            let file = std::fs::File::create(dir.path().join(name))?;
+            let mut out = std::io::BufWriter::new(file);
+            write_canonical(&mut out, &translated[name])?;
+            out.flush()?;
+        }
+        self.layer = Some(Arc::new(Layer { dir, names }));
+        self.identity = next.identity.clone();
+        Ok(count)
+    }
+    fn override_path(&self, k: &str) -> Option<PathBuf> {
+        let layer = self.layer.as_ref()?;
+        layer.names.contains(k).then(|| layer.dir.path().join(k))
+    }
+    pub(in crate::business) fn wire(
+        &self,
+        g: &Gateway,
+        pin: &str,
+        at: i64,
+        catalog: Option<(&summon_rules::Catalog, &[i64], &[i64])>,
+    ) -> Result<PathBuf> {
+        let cache = &g.config.runtime.cache;
+        let path = cache.join(format!("{pin}.wire"));
+        if path.is_file() {
+            return Ok(path);
+        }
+        // Each window is independent. Spool the transformed tables so the
+        // shop, missions and summon catalog never occupy the heap together.
+        let dir = tempfile::tempdir_in(cache)?;
+        let mut names: BTreeSet<String> = self.tables.iter().cloned().collect();
+        let mut changed = BTreeSet::new();
+        for group in 0..3 {
+            let mut window = json!({});
+            for k in self.tables.iter().filter(|k| dynamic(k)) {
+                let kind = if k.starts_with("mstShop") {
+                    0
+                } else if k.starts_with("mstGacha") || k == "mstConstant" {
+                    1
+                } else {
+                    2
+                };
+                if kind != group {
+                    continue;
+                }
+                window[k] = if let Some(file) = self.override_path(k) {
+                    rmp_serde::from_read(std::io::BufReader::new(std::fs::File::open(file)?))?
+                } else {
+                    read(&self.db, "window", k)?
+                };
+            }
+            let projected = match group {
+                0 => workshop::project_master(&window, at)?,
+                1 => {
+                    if let Some((catalog, active, weekly)) = catalog {
+                        let mode = if g.config.business.economy == "offline_boosted" {
+                            economy_rules::Economy::OfflineBoosted
+                        } else {
+                            economy_rules::Economy::Canonical
+                        };
+                        catalog.project_master(&window, active, weekly, at, mode)?
+                    } else {
+                        window
+                    }
+                }
+                _ => g.missions.master_windows(&window, at)?,
+            };
+            for (key, value) in projected.as_object().context("window")? {
+                ensure!(
+                    key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                    "table name"
+                );
+                names.insert(key.clone());
+                changed.insert(key.clone());
+                let mut out = std::io::BufWriter::new(std::fs::File::create(dir.path().join(key))?);
+                write_canonical(&mut out, value)?;
+                out.flush()?;
+            }
+        }
+        for table in ["mstWarAdd", "mstTreasureDeviceLv"] {
+            if !names.contains(table) {
+                continue;
+            }
+            let mut view: Value = if let Some(file) = self.override_path(table) {
+                rmp_serde::from_slice(&std::fs::read(file)?)?
+            } else {
+                let db = self.db.lock().map_err(|_| anyhow::anyhow!("pack"))?;
+                let mut stmt =
+                    db.prepare_cached("SELECT data FROM canonical WHERE name=? ORDER BY part")?;
+                let mut rows = stmt.query([table])?;
+                let mut bytes = Vec::new();
+                while let Some(row) = rows.next()? {
+                    bytes.extend_from_slice(row.get_ref(0)?.as_blob()?);
+                }
+                rmp_serde::from_slice(&bytes)?
+            };
+            if table == "mstWarAdd" {
+                let source: Value = read(&self.db, "table", &table)?;
+                restore_terminal_rules(&mut view, &source)?;
+            } else {
+                starter_locked_np_display(&mut view)?;
+            }
+            let mut out = std::io::BufWriter::new(std::fs::File::create(dir.path().join(table))?);
+            write_canonical(&mut out, &view)?;
+            out.flush()?;
+            changed.insert(table.to_owned());
+        }
+        let mut output = tempfile::NamedTempFile::new_in(cache)?;
+        encode_stream(tempfile::tempfile_in(cache)?, output.as_file_mut(), |w| {
+            // MessagePack map16, matching rmp-serde for the 441-table master.
+            ensure!((16..=65535).contains(&names.len()), "table count");
+            w.write_all(&[0xde])?;
+            w.write_all(&(names.len() as u16).to_be_bytes())?;
+            let db = self.db.lock().map_err(|_| anyhow::anyhow!("pack"))?;
+            let mut stmt =
+                db.prepare_cached("SELECT data FROM canonical WHERE name=? ORDER BY part")?;
+            for name in &names {
+                w.write_all(&rmp_serde::to_vec(name)?)?;
+                if changed.contains(name) {
+                    std::io::copy(&mut std::fs::File::open(dir.path().join(name))?, w)?;
+                } else if let Some(file) = self.override_path(name) {
+                    std::io::copy(&mut std::fs::File::open(file)?, w)?;
+                } else {
+                    let mut rows = stmt.query([name])?;
+                    let mut written = false;
+                    while let Some(row) = rows.next()? {
+                        w.write_all(row.get_ref(0)?.as_blob()?)?;
+                        written = true;
+                    }
+                    ensure!(written, "missing canonical table");
+                }
+            }
+            Ok(())
+        })?;
+        output.as_file().sync_all()?;
+        output.persist_noclobber(&path)?;
+        Ok(path)
+    }
+}
