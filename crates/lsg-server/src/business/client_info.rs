@@ -9,10 +9,32 @@ pub const ROUTES: &[&str] = &[
     "/friend/cancel",
 ];
 
+// Some clients look up their own mandatory error flag before displaying the
+// transfer form. Keep the default field for callers of the public protocol.
+fn linkage_flags(alias: &str) -> Value {
+    let mut flags = json!({"notificationType":0,"serviceError":false});
+    if !alias.is_empty() && !alias.contains('.') && flags.get(alias).is_none() {
+        flags[alias] = json!(false);
+    }
+    flags
+}
+
+#[test]
+fn linkage_error_alias_preserves_the_default_fields() {
+    let standard = json!({"notificationType":0,"serviceError":false});
+    for key in ["serviceError", "notificationType", "", "not.a.field"] {
+        assert_eq!(linkage_flags(key), standard);
+    }
+    assert_eq!(
+        linkage_flags("localServerError"),
+        json!({"notificationType":0,"serviceError":false,"localServerError":false})
+    );
+}
+
 pub(super) fn linkage_status(projection: Value, at: i64) -> Value {
     packet(
         "account_linkage_anx_info",
-        json!({"notificationType":0,"serviceError":false}),
+        linkage_flags(crate::byo::label("serviceError")),
         projection,
         at,
     )

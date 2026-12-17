@@ -52,6 +52,10 @@ Uncomment `cache_keys` to supply a JSON object mapping each table to its ordered
 * Optional `byo.labels` is a startup JSON dictionary, for example `{"Resource run A":"Practice","Login bonus":"Welcome"}`. It also maps neutral model tags when older datasets use different identifiers. Review calls to `byo::label` when importing such models. Set `byo.script_origin` to the origin recorded in narrative metadata when required. This value is used for comparisons. `network.webview_origin` controls local webview URLs.
 * The optional history file contains integer triples such as `[[101,1,42]]`. Each identifier and phase pair must be unique. Missing files yield an empty schedule. A configured labels file must exist. Restart for changes to either file.
 
+The local WebView page at `/webview/userpolicy/index.html` explains offline use and save handling in Simplified Chinese. It does not reproduce third-party terms or record consent. The server accepts only the configured origin for absolute WebView wrappers and never fetches the embedded URL.
+
+For clients that require a named error flag on the transfer information screen, add a `serviceError` entry to the labels dictionary. Its value is the additional field name. The standard fields remain available. This option does not migrate accounts.
+
 ### Assets
 
 Put only distributable local payloads under `input/assets`. Use `input/asset_index.tsv` with two tab-separated columns. The following example expects `input/assets/sample.txt`.

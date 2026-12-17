@@ -147,6 +147,15 @@ pub fn router_shared(
     for path in ["/", "/webview"].into_iter().chain(wrappers) {
         router = router.route(path, axum::routing::get(notice));
     }
+    // A client may prepend its WebView prefix to the full page path.
+    // Match exact local aliases only. Never fetch an embedded URL.
+    let policy_page = || async { (POLICY, Html(include_str!("notices/userpolicy.html"))) };
+    for prefix in ["/"].into_iter().chain(wrappers) {
+        router = router.route(
+            &format!("{prefix}webview/userpolicy/index.html"),
+            axum::routing::get(policy_page),
+        );
+    }
     for (slug, title, body) in pages {
         let page = move || async move { document(title, body) };
         for prefix in ["/"].into_iter().chain(wrappers) {
@@ -382,7 +391,39 @@ mod tests {
             }
         }
         for path in [
+            "/webview/userpolicy/index.html",
+            "/webview/webview/userpolicy/index.html",
+            "/webview//webview/userpolicy/index.html?lang=zh_CN",
+            "/webview/https://localhost:8893/webview/userpolicy/index.html",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("host", "127.0.0.1")
+                        .body(axum::body::Body::empty())?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let headers = response.headers();
+            assert!(headers["content-type"].to_str()?.starts_with("text/html"));
+            assert!(
+                headers["content-security-policy"]
+                    .to_str()?
+                    .contains("default-src 'none'")
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), 32768).await?;
+            let page = std::str::from_utf8(&bytes)?;
+            assert!(page.contains("非官方页面") && page.contains("不会提交同意"));
+            for external in ["<script", "<form", "://", "href=", "src="] {
+                assert!(!page.contains(external));
+            }
+        }
+        for path in [
             "/webview/https://localhost:8893/terms",
+            "/webview/https://other.invalid/webview/userpolicy/index.html",
+            "/webview/userpolicy/missing.html",
             "/webview/https://other.invalid/",
             "/webview/offline-info/unknown",
             "/webview/https://localhost:8893.evil.invalid/",
