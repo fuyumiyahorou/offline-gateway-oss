@@ -179,7 +179,8 @@ import zipfile
 ROOT = Path.cwd()
 SAMPLE = "config.example.toml"
 BINARY = "lsg-server.exe" if os.name == "nt" else "lsg-server"
-DOCUMENTS = [SAMPLE, "LICENSE", "COMPATIBILITY-AND-NON-AFFILIATION.md", "BYO-SETUP.md"]
+DOCUMENTS = [SAMPLE, "LICENSE", "COMPATIBILITY-AND-NON-AFFILIATION.md",
+             "BYO-SETUP.md", "BYO-SETUP.zh-CN.md"]
 MANIFEST = "RELEASE-MANIFEST.json"
 
 

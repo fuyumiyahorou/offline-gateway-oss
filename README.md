@@ -1,5 +1,7 @@
 # Local State Gateway
 
+[简体中文 · Windows 新手安装与启动](BYO-SETUP.zh-CN.md) | [English · BYO setup](BYO-SETUP.md)
+
 A local Rust workspace for offline protocol research and persistent simulations.
 Start with [BYO setup](BYO-SETUP.md) for an isolated synthetic run or your own compatible data.
 The [scope statement](COMPATIBILITY-AND-NON-AFFILIATION.md) describes distribution boundaries.
