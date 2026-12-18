@@ -142,15 +142,23 @@ pub fn router_shared(
             r#"<nav><a href="/offline-info/disclaimer">Scope</a> <a href="/offline-info/changes">Configuration</a> <a href="/offline-info/benefits">Features</a></nav>"#,
         )
     };
-    let custom = format!("/webview/{}/", config.network.webview_origin);
-    let wrappers = ["/webview/", "/webview//", custom.as_str()];
-    for path in ["/", "/webview"].into_iter().chain(wrappers) {
+    let custom: Vec<_> = config
+        .network
+        .webview_origins()
+        .map(|s| format!("/webview/{s}/"))
+        .collect();
+    let wrappers = || {
+        ["/webview/", "/webview//"]
+            .into_iter()
+            .chain(custom.iter().map(String::as_str))
+    };
+    for path in ["/", "/webview"].into_iter().chain(wrappers()) {
         router = router.route(path, axum::routing::get(notice));
     }
     // A client may prepend its WebView prefix to the full page path.
     // Match exact local aliases only. Never fetch an embedded URL.
     let policy_page = || async { (POLICY, Html(include_str!("notices/userpolicy.html"))) };
-    for prefix in ["/"].into_iter().chain(wrappers) {
+    for prefix in ["/"].into_iter().chain(wrappers()) {
         router = router.route(
             &format!("{prefix}webview/userpolicy/index.html"),
             axum::routing::get(policy_page),
@@ -158,7 +166,7 @@ pub fn router_shared(
     }
     for (slug, title, body) in pages {
         let page = move || async move { document(title, body) };
-        for prefix in ["/"].into_iter().chain(wrappers) {
+        for prefix in ["/"].into_iter().chain(wrappers()) {
             router = router.route(
                 &format!("{prefix}offline-info/{slug}"),
                 axum::routing::get(page),
@@ -210,7 +218,7 @@ pub fn router_shared(
     );
     // The view base ends in a slash. Only expose the three local images
     // when a leading slash or a WebView wrapper is also present.
-    for prefix in ["//"].into_iter().chain(wrappers) {
+    for prefix in ["//"].into_iter().chain(wrappers()) {
         for id in 121..=123 {
             let file = format!("terminal_banner_920220{id}.png");
             router = router.route_service(
@@ -320,6 +328,7 @@ mod tests {
             },
             network: Network {
                 webview_origin: "https://localhost:8893".into(),
+                webview_aliases: vec!["https://legacy.invalid:8893".into()],
                 wireless_host: "localhost".into(),
                 tls_port: None,
                 bind: "127.0.0.1".parse()?,
@@ -395,6 +404,7 @@ mod tests {
             "/webview/webview/userpolicy/index.html",
             "/webview//webview/userpolicy/index.html?lang=zh_CN",
             "/webview/https://localhost:8893/webview/userpolicy/index.html",
+            "/webview/https://legacy.invalid:8893/webview/userpolicy/index.html",
         ] {
             let response = app
                 .clone()
@@ -423,6 +433,7 @@ mod tests {
         for path in [
             "/webview/https://localhost:8893/terms",
             "/webview/https://other.invalid/webview/userpolicy/index.html",
+            "/webview/https://legacy.invalid:8894/webview/userpolicy/index.html",
             "/webview/userpolicy/missing.html",
             "/webview/https://other.invalid/",
             "/webview/offline-info/unknown",

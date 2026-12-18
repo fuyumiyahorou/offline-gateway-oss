@@ -214,7 +214,7 @@ def gate(gates, name, *args):
     entry = dict(check=name, result="pass", seconds=duration, log_sha256=sha(log))
     if name == "tests":
         entry["passed"] = sum(map(int, re.findall(rb"test result: ok\. (\d+) passed", log)))
-        require(entry["passed"] > 0 and not re.search(rb"[1-9]d* ignored", log), "empty or ignored suite")
+        require(entry["passed"] > 0 and not re.search(rb"\b[1-9]\d* ignored", log), "empty or ignored suite")
         for case in ["signed_pity_mission_gift_and_shop", "signed_battle_setup_restart_and_encrypted_victory",
                      "synthetic_pair_restore_protects_newer_revision",
                      "private_staging_uses_configured_mount_and_fresh_audit"]:

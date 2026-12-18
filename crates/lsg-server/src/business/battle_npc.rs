@@ -886,6 +886,21 @@ impl<'a> Npcs<'a> {
         info["aiNpcUserSvt"] = Value::Array(actors.into());
         Ok(())
     }
+    fn validate_phase(&self, wrapper: &Value) -> Result<()> {
+        // Generated guests retain the menu ID, but phases belong to the source quest.
+        let q = quest_catalog::source(int(wrapper, "questId")?);
+        let phase = int(wrapper, "questPhase")?;
+        ensure!(
+            q > 0
+                && phase > 0
+                && list(self.master, "mstQuestPhase")
+                    .filter(|r| r["questId"] == q && r["phase"] == phase)
+                    .count()
+                    == 1,
+            "unique NPC candidate quest phase required"
+        );
+        Ok(())
+    }
     pub fn actors(
         &self,
         selection: &Value,
@@ -909,17 +924,7 @@ impl<'a> Npcs<'a> {
             "frozen NPC release is no longer satisfied"
         );
         let script = script(&wrapper["npcScript"])?;
-        let q = int(wrapper, "questId")?;
-        let phase = int(wrapper, "questPhase")?;
-        ensure!(
-            q > 0
-                && phase > 0
-                && list(self.master, "mstQuestPhase")
-                    .filter(|r| r["questId"] == q && r["phase"] == phase)
-                    .count()
-                    == 1,
-            "unique NPC candidate quest phase required"
-        );
+        self.validate_phase(wrapper)?;
         let opened = int(wrapper, "openedAt")?;
         let closed = int(wrapper, "closedAt")?;
         ensure!(
@@ -1121,4 +1126,35 @@ pub fn verify_release_vectors(path: &std::path::Path) -> Result<Value> {
     }
     ensure!(count > 0, "empty NPC predicate vectors");
     Ok(json!({"passed":true,"cases":count,"rejected":rejected,"complete_masters_decoded":0}))
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use super::*;
+
+    #[test]
+    fn guest_phase_uses_source_without_changing_menu_identity() {
+        for (menu, source) in [
+            (quest_catalog::EMBER, 94061635),
+            (quest_catalog::QP, 94061640),
+            (94061639, 94061639),
+        ] {
+            let row = json!({"questId":source,"phase":1});
+            let master = json!({"mstQuestPhase":[row]});
+            let npc = Npcs::new(&master, "");
+            let guest = super::super::social::guest_wrapper(&master, menu, 1).unwrap();
+            npc.validate_phase(&guest).unwrap();
+            assert_eq!(guest["questId"], menu);
+            assert!(
+                npc.validate_phase(&json!({"questId":menu,"questPhase":2}))
+                    .is_err()
+            );
+            assert!(
+                npc.validate_phase(&json!({"questId":920200003,"questPhase":1}))
+                    .is_err()
+            );
+            let duplicate = json!({"mstQuestPhase":[row,row]});
+            assert!(Npcs::new(&duplicate, "").validate_phase(&guest).is_err());
+        }
+    }
 }

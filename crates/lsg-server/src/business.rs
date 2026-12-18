@@ -2350,17 +2350,17 @@ pub fn shared_router(gateway: Arc<Mutex<Gateway>>) -> Result<Router> {
         summon_detail::PATH,
         axum::routing::any(summon_detail::handle),
     );
-    let origin = gateway
-        .lock()
-        .map_err(|_| anyhow::anyhow!("gateway lock"))?
-        .config
-        .network
-        .webview_origin
-        .clone();
-    router = router.route(
-        &format!("/webview/{origin}/webview/summonDetail"),
-        axum::routing::any(summon_detail::handle),
-    );
+    {
+        let guard = gateway
+            .lock()
+            .map_err(|_| anyhow::anyhow!("gateway lock"))?;
+        for origin in guard.config.network.webview_origins() {
+            router = router.route(
+                &format!("/webview/{origin}/webview/summonDetail"),
+                axum::routing::any(summon_detail::handle),
+            );
+        }
+    }
     Ok(router.with_state(gateway))
 }
 

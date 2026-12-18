@@ -5,6 +5,7 @@ allowed_hosts = ["localhost", "127.0.0.1"] # Accepted Host values without port
 game_port = 8893                         # HTTP API
 companion_port = 8894                    # Loopback panel
 webview_origin = "https://localhost:8895" # Local links and literal wrapper routes
+# webview_aliases = ["https://legacy.invalid:8893"] # Optional local path matches only
 wireless_host = "localhost"             # Private sync peer with matching certificate
 tls_port = 8895                          # Requires private-tls.json beside config
 

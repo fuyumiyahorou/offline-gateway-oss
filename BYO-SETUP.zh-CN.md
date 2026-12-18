@@ -128,6 +128,9 @@ D:\BYO\
 
 ```toml
 webview_origin = "http://localhost:8893"
+# 通常不需要下面这行。如果旧客户端把旧地址拼进页面路径，请去掉下一行的 #，填入实际旧地址，不带末尾斜杠。
+# webview_aliases = ["https://legacy.invalid:8893"]
+# 服务只在本机匹配这些路径，不会访问旧地址，也不会放宽 allowed_hosts。
 # tls_port = 8895
 ```
 

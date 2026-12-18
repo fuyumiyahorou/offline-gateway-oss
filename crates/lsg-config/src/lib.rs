@@ -100,6 +100,8 @@ pub struct Runtime {
 pub struct Network {
     #[serde(default = "default_origin")]
     pub webview_origin: String,
+    #[serde(default)]
+    pub webview_aliases: Vec<String>,
     #[serde(default = "local_name")]
     pub wireless_host: String,
     pub tls_port: Option<u16>,
@@ -118,6 +120,12 @@ pub struct Validation {
     pub sources: Option<Vec<PathBuf>>,
     pub evidence: PathBuf,
 }
+impl Network {
+    pub fn webview_origins(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.webview_origin).chain(&self.webview_aliases)
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let mut config: Self = toml::from_str(&std::fs::read_to_string(path)?).map_err(|e| {
@@ -188,8 +196,10 @@ impl Config {
         Ok(config)
     }
     pub fn validate(&self) -> Result<()> {
-        for origin in
-            std::iter::once(&self.network.webview_origin).chain(self.byo.script_origin.iter())
+        for origin in self
+            .network
+            .webview_origins()
+            .chain(self.byo.script_origin.iter())
         {
             let authority = origin
                 .strip_prefix("https://")
@@ -203,6 +213,11 @@ impl Config {
                 "invalid origin"
             );
         }
+        let mut origins = std::collections::BTreeSet::new();
+        ensure!(
+            self.network.webview_origins().all(|s| origins.insert(s)),
+            "duplicate webview origin"
+        );
         ensure!(valid_host(&self.network.wireless_host), "invalid sync peer");
         if let Some(port) = self.network.tls_port {
             ensure!(
@@ -388,6 +403,20 @@ mod tests {
                 .join("config.example.toml"),
         )
         .unwrap()
+    }
+    #[test]
+    fn webview_aliases_are_distinct_origins() {
+        let mut config = example();
+        assert!(config.network.webview_aliases.is_empty());
+        config.network.webview_aliases = vec!["https://legacy.invalid:8893".into()];
+        config.validate().unwrap();
+        config
+            .network
+            .webview_aliases
+            .push(config.network.webview_origin.clone());
+        assert!(config.validate().is_err());
+        config.network.webview_aliases = vec!["https://legacy.invalid/path".into()];
+        assert!(config.validate().is_err());
     }
     #[test]
     fn explicit_network_and_mounts() -> Result<()> {
