@@ -139,7 +139,23 @@ impl Chapter {
                 .remove("active_parallel_progression_rule");
         }
         if success.get("oldUserQuest").is_some() {
-            success["oldUserQuest"] = tables["userQuest"].clone();
+            // A transferred save can have the terminal clear but no original
+            // row for an optional earlier quest. Keep its virtual snapshot
+            // in the response only, never in canonical progress.
+            let mut old = tables["userQuest"].clone();
+            if outcome != "active"
+                && !rows(tables, "userQuest")?
+                    .iter()
+                    .any(|r| r["questId"] == key.0)
+                && let Some(row) = rows(&success, "oldUserQuest")?
+                    .iter()
+                    .find(|r| r["questId"] == key.0 && r["userId"] == scope)
+            {
+                old.as_array_mut()
+                    .context("canonical quests")?
+                    .push(row.clone());
+            }
+            success["oldUserQuest"] = old;
         }
         proof["ticket"] = ticket;
         proof["outcome"] = json!(outcome);

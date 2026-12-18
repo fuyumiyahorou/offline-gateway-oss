@@ -1292,7 +1292,9 @@ impl Gateway {
                             receipt: &receipt,
                             at,
                         };
-                        success = if receipt["domain"] == "teaching" {
+                        success = if receipt["domain"] == "teaching"
+                            && receipt["parallel_replay_rewards"] != true
+                        {
                             let mut stage = tutorial_completion::stage(&slot.hot)?;
                             let success = engine.win_teaching(
                                 &self.master,
@@ -1820,10 +1822,33 @@ impl Gateway {
         {
             historical::activate(family, &mut counters)?;
         }
+        let mut started_replay = false;
+        if !replay
+            && (matches!(path, "/login/top" | "/home/top")
+                || (matches!(path, "/battle/result" | "/battle/scenario")
+                    && next["userQuest"] != slot.tables["userQuest"]))
+            && let Some(catalog) = self.battle_engine.as_ref().and_then(|e| e.parallel())
+        {
+            // A chapter clear may have proposed a newer stage in this transaction.
+            let mut stage = match meta.get(tutorial_completion::STAGE) {
+                Some(value) => serde_json::from_str(value)?,
+                None => tutorial_completion::stage(&slot.hot)?,
+            };
+            started_replay =
+                catalog.start_missing(&next, &mut stage, slot.identity.user_id as i64, at)?;
+            if started_replay {
+                meta.insert(
+                    tutorial_completion::STAGE.into(),
+                    serde_json::to_string(&stage)?,
+                );
+            }
+        }
         native_packet::validate_success(&success)?;
         let mut changed = Map::new();
         trace.mark("business-complete");
-        if (!is_read || next != slot.tables || counters != slot.counters) && !replay {
+        if (!is_read || started_replay || next != slot.tables || counters != slot.counters)
+            && !replay
+        {
             for (name, value) in next.as_object().context("account tables")? {
                 if slot.tables.get(name) != Some(value) {
                     changed.insert(name.clone(), value.clone());

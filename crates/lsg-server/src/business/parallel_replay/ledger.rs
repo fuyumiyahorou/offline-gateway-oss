@@ -30,7 +30,7 @@ impl Chapter {
         {
             if let Some(values) = proposed.get(name) {
                 let field = rule["field"].as_str().context("isolation field")?;
-                let ids = rows(rule, "ids")?;
+                let ids = self.isolated_ids(name, rule)?;
                 saved.insert(
                     name.clone(),
                     json!(

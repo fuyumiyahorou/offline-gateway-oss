@@ -385,17 +385,16 @@ impl Engine {
                 outcome: "active",
                 progression: true,
             },
-            |mut t, mut c, s| {
-                meta = Some(self.setup_source(
-                    master,
-                    &mut t,
-                    &mut c,
-                    Setup {
-                        fields: &fields,
-                        ..request
-                    },
-                    Some(model),
-                )?);
+            |mut t, mut c, mut s| {
+                let setup = Setup {
+                    fields: &fields,
+                    ..request
+                };
+                meta = Some(if Self::teaching_key(q, number(&fields, "questPhase")?) {
+                    self.setup_teaching(master, &mut t, &mut c, &mut s, setup)?
+                } else {
+                    self.setup_source(master, &mut t, &mut c, setup, Some(model))?
+                });
                 Ok((t, c, s, json!({}), json!({"engine":"rust-source-battle"})))
             },
         )?;
@@ -438,8 +437,10 @@ impl Engine {
                 outcome: if won { "won" } else { "retired" },
                 progression: true,
             },
-            |mut t, mut c, s| {
-                let success = if won {
+            |mut t, mut c, mut s| {
+                let success = if won && Self::teaching_key(key.0, key.1) {
+                    self.win_teaching(master, &mut t, &mut c, &mut s, request)?
+                } else if won {
                     self.win(master, &mut t, &mut c, request)?
                 } else {
                     self.retire(master, &mut t, request)?

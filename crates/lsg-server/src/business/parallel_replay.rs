@@ -92,6 +92,32 @@ impl Catalog {
     pub(super) fn types(&self) -> &Value {
         &self.types
     }
+    // The client hides the map and the first quest until the round marker
+    // exists. Only allocate missing first rounds, never replay a reset.
+    pub(super) fn start_missing(
+        &self,
+        tables: &Value,
+        stage: &mut Value,
+        scope: i64,
+        at: i64,
+    ) -> Result<bool> {
+        if !rows(tables, "battle")?.is_empty()
+            || stage
+                .get("active_parallel_replay")
+                .is_some_and(|v| !v.is_null() && !v.as_object().is_some_and(Map::is_empty))
+        {
+            return Ok(false);
+        }
+        let mut changed = false;
+        for war in &self.order {
+            let model = &self.chapters[war];
+            if model.eligible(tables, scope)? && model.current(stage, scope)?.is_none() {
+                *stage = model.reset(tables, stage, scope, 0, at)?.0;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
     pub(super) fn project_quests(
         &self,
         tables: &Value,
@@ -229,6 +255,18 @@ impl Catalog {
     }
 }
 impl Chapter {
+    fn isolated_ids(&self, name: &str, rule: &Value) -> Result<Vec<Value>> {
+        let mut ids = rows(rule, "ids")?.to_vec();
+        // Older packs omit the story-only deck namespace from this chapter.
+        // It must be round-local just like a numbered event formation.
+        if name == "userEventDeck"
+            && self.phases()?.contains_key("94061901")
+            && !ids.contains(&json!(0))
+        {
+            ids.push(json!(0));
+        }
+        Ok(ids)
+    }
     fn war(&self) -> Result<i64> {
         n(&self.rule, "war_id")
     }
@@ -495,7 +533,7 @@ impl Chapter {
                 continue;
             }
             let field = rule["field"].as_str().context("isolation field")?;
-            let ids = rows(rule, "ids")?;
+            let ids = self.isolated_ids(name, rule)?;
             let saved = current["mechanism_tables"]
                 .get(name)
                 .cloned()
@@ -669,4 +707,49 @@ pub fn verify(config: &Config, path: &std::path::Path) -> Result<Value> {
     Ok(
         json!({"passed":true,"chapters":rules.len(),"cases":cases,"rejected":rejected,"HTTP_proven":false,"battle_lifecycle_proven":false,"progression_rule":PROGRESSION}),
     )
+}
+
+#[cfg(test)]
+mod first_round_tests {
+    use super::*;
+
+    #[test]
+    fn first_round_is_owned_idle_and_non_destructive() -> Result<()> {
+        let rule = json!({"war_id":7,"terminal":[42,2],"chapter_pin":"test",
+            "phase_counts":{"42":2},"phase_sequences":{"42":[1,2]}});
+        let catalog = Catalog {
+            chapters: BTreeMap::from([(7, Chapter { rule })]),
+            quests: BTreeMap::from([(42, 7)]),
+            types: json!({}),
+            order: vec![7],
+        };
+        let mut tables = json!({"userGame":[{"userId":9}],"tblUserGame":[{"userId":9}],
+            "battle":[], "userQuest":[{"userId":9,"questId":42,"questPhase":2,"clearNum":0,"status":0,"expireAt":0}]});
+        let mut stage = json!({"completed":true});
+        assert!(!catalog.start_missing(&tables, &mut stage, 9, 1)?);
+        tables["userQuest"][0]["clearNum"] = json!(1);
+        tables["battle"] = json!([{}]);
+        assert!(!catalog.start_missing(&tables, &mut stage, 9, 1)?);
+        tables["battle"] = json!([]);
+        assert!(catalog.start_missing(&tables, &mut stage, 8, 1).is_err());
+        assert!(stage.get(KEY).is_none());
+        assert!(catalog.start_missing(&tables, &mut stage, 9, 2)?);
+        let view = catalog.project_quests(&tables, &stage, 9, 2, &tables["userQuest"])?;
+        assert_eq!(view[2]["questId"], 1_700_000_007);
+        assert_eq!(view[2]["clearNum"], 1);
+        assert_eq!(view[3]["clearNum"], 0);
+        let chapter = &catalog.chapters[&7];
+        chapter.admit(&tables, &stage, 9, (42, 1), 1)?;
+        stage[KEY]["chapters"]["7"]["rounds"]["1"]["phases"]["42"] = json!(1);
+        let saved = stage.clone();
+        assert!(!catalog.start_missing(&tables, &mut stage, 9, 3)?);
+        assert_eq!(stage, saved);
+        let reset = chapter.reset(&tables, &stage, 9, 1, 4)?.0;
+        assert_eq!(reset[KEY]["chapters"]["7"]["round"], 2);
+        assert_eq!(
+            reset[KEY]["chapters"]["7"]["rounds"]["1"]["phases"]["42"],
+            1
+        );
+        Ok(())
+    }
 }

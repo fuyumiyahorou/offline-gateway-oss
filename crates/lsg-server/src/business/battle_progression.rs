@@ -543,6 +543,12 @@ pub(super) fn gains(
             .then_some(true)
         } else if let Some(event) = chapter_event {
             chapter_passives::bond_effect(master, source, event)?
+        } else if main.is_some()
+            && source["source_kind"] == "class_passive"
+            && e["options"].get("EventId").is_some()
+        {
+            // Verify a chapter-bound passive before excluding it outside its chapter.
+            chapter_passives::bond_effect(master, source, 0)?
         } else {
             None
         };

@@ -224,6 +224,13 @@ fn n(v: &Value, k: &str) -> Result<i64> {
 pub(crate) fn applies(q: i64, p: i64) -> bool {
     (1000000..=1000003).contains(&q) && p == 1
 }
+// Only an admitted parallel transaction may use the introductory
+// encounter models after tutorial completion.
+fn replay_intro(stage: &Value, q: i64, p: i64) -> bool {
+    let ticket = &stage["active_parallel_replay"];
+    stage["completed"] == true && ticket["quest_id"] == q && ticket["phase"] == p && applies(q, p)
+}
+
 impl Engine {
     pub(crate) fn teaching_key(q: i64, p: i64) -> bool {
         applies(q, p)
@@ -246,11 +253,12 @@ impl Engine {
             .context("active teaching battle")?
             .clone();
         let q = n(&battle, "questId")?;
+        let replay = replay_intro(stage, q, n(&battle, "questPhase")?);
         ensure!(
             applies(q, n(&battle, "questPhase")?)
                 && receipt["domain"] == "teaching"
-                && stage["completed"] == false
-                && stage["signed_up"] == true,
+                && (receipt["parallel_replay_rewards"] == true) == replay
+                && (replay || (stage["completed"] == false && stage["signed_up"] == true)),
             "frozen teaching stage"
         );
         ensure!(
@@ -291,6 +299,11 @@ impl Engine {
             .max()
             .context("last teaching phase")?;
         let gifts = clear_gifts(master, entry, &old, 1, last)?;
+        let gifts = if replay {
+            parallel_replay::rewards::gifts(master, &gifts, true)?.0
+        } else {
+            gifts
+        };
         let mut display = Vec::new();
         let mut support_sources = Vec::new();
         if q != 1000000 {
@@ -389,7 +402,7 @@ impl Engine {
         } else if matches!(battle["followerType"].as_i64(), Some(1..=4)) {
             battle_support::award(master, tables, &battle, &support_sources, at)?;
         }
-        if q == 1000003 {
+        if !replay && q == 1000003 {
             tutorial_completion::complete(tables, counters, stage)?;
         }
         success["phaseClearQp"] = json!(0);
@@ -463,10 +476,10 @@ impl Engine {
         validate(fields)?;
         let q = number(fields, "questId")?;
         let p = number(fields, "questPhase")?;
+        let replay = replay_intro(stage, q, p);
         ensure!(
             applies(q, p)
-                && stage["signed_up"] == true
-                && stage["completed"] == false
+                && (replay || (stage["signed_up"] == true && stage["completed"] == false))
                 && rows(tables, "battle")?.is_empty(),
             "idle signed-up teaching stage required"
         );
@@ -479,7 +492,7 @@ impl Engine {
         if q > 1000000 {
             ensure!(rows(tables,"userQuest")?.iter().any(|r|r["questId"] == q-1 && r["clearNum"].as_i64().is_some_and(|v|v>0)),"previous actual teaching victory required");
         }
-        if q == 1000003 {
+        if !replay && q == 1000003 {
             ensure!(
                 n(&tables["userGame"][0], "tutorial1")? & 2 != 0
                     && stage["teaching_deck_saved"] == true,
@@ -537,7 +550,10 @@ impl Engine {
         let scope = n(game, "userId")?;
         ensure!(
             [0, n(game, "activeDeckId")?].contains(&number(fields, "activeDeckId")?)
-                && if q == 1000000 {
+                && if replay {
+                    let equip = number(fields, "userEquipId")?;
+                    equip == 0 || rows(tables, "userEquip")?.iter().any(|r| r["id"] == equip)
+                } else if q == 1000000 {
                     number(fields, "userEquipId")? == 0
                 } else {
                     [0, 1].contains(&number(fields, "userEquipId")?)
@@ -676,6 +692,9 @@ impl Engine {
             qp["economy_policy"] = json!("offline-boosted-economy-v1");
         }
         let mut receipt = json!({"domain":"teaching","AP_policy":model["AP_policy"],"AP_quote":quote,"setup_sha256":digest(&lsg_crypto_codec::json_encode(&battle)?),"frozen":{"phase_qp":qp}});
+        if replay {
+            receipt["parallel_replay_rewards"] = json!(true);
+        }
         if let Some(index) = selection.and_then(|s| s["recommendation"].get("idx")) {
             receipt["recommendSupportIdx"] = index.clone();
         }

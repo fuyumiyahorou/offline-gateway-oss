@@ -757,6 +757,17 @@ impl Gateway {
         } else {
             t["battle"][0]["questId"].as_i64().context("active quest")?
         };
+        // The menu resolves replay aliases against the original master.
+        // Use the same lazy, complete tables for setup and settlement:
+        // a single-quest slice omits related chapter skills and release rules.
+        if let Some(catalog) = self.battle_engine.as_ref().and_then(|e| e.parallel())
+            && ((path == "/battle/setup" && catalog.quest(quest)?.is_some())
+                || (path == "/battle/result"
+                    && tutorial_completion::stage(&slot.hot)?["active_parallel_replay"]
+                        .is_object()))
+        {
+            return Ok(json!({"_canonical":true}));
+        }
         let mut map = json!({});
         let skills = {
             let db =

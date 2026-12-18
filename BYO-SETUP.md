@@ -103,3 +103,11 @@ Optional peer synchronization uses `network.wireless_host`, the TLS port, a matc
 ## 4. Package a clean checkout
 
 Windows packaging needs Git, PowerShell, Python 3.11 or newer, OpenSSL, the Rust documentation component and the cached archives for the full lockfile. Run `./scripts/package_clean_release.ps1 -Python python` from a clean commit. The script runs all gates and an isolated HTTP and TLS smoke test before publishing under `dist`. It inventories the locked graph, distinguishes active Cargo artifacts from inactive packages, checks archive digests, and records the source commit, toolchain, gate results and file hashes in `RELEASE-MANIFEST.json`. The archive excludes runtime profiles, logs and test data.
+
+## Story replay menus
+
+Back up saves and assets, update the stopped gateway, then log in and return home. Eligible chapters without a round start automatically. Existing rounds are preserved. Reset clears replay progress for that chapter. Some chapters use lists or require a chapter deck or prerequisites.
+
+Blank banners require a matching local atlas, storage manifest and route index. Restart the gateway and client after updating them. The executable contains no artwork.
+
+For pack builders, run `python scripts/replay_banners.py manifest.json pages-new.json`. Supply JSON containing wars (id, bannerId, parentWarId), pages (arrays of sprites with name, width, height and coordinates), root (menu ID), offset (replay chapter ID delta) and overrides (string chapter IDs mapped to existing sprite names for the root and missing sources). Import the resulting page arrays into your atlas and regenerate both indexes. The tool only produces metadata.

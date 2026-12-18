@@ -58,7 +58,10 @@ impl Catalog {
                     current["round"] == marker["replay_round"] && model.eligible(tables, scope)?,
                     "party view current eligible replay round"
                 );
-                let ids = rows(&model.rule["isolated_tables"]["userEventDeck"], "ids")?;
+                let ids = model.isolated_ids(
+                    "userEventDeck",
+                    &model.rule["isolated_tables"]["userEventDeck"],
+                )?;
                 let round = &current["rounds"][current["round"].to_string()];
                 let saved = round["mechanism_tables"]
                     .get("userEventDeck")
