@@ -14,3 +14,10 @@
 *.sqlite*
 *.local.*
 __pycache__/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.idsig
+/android/*.zip

@@ -1,0 +1,76 @@
+[CmdletBinding()]
+param(
+    [string]$Sdk = $env:ANDROID_HOME,
+    [string]$Ndk = $env:ANDROID_NDK_HOME,
+    [string]$BuildTools = '36.0.0',
+    [string]$Platform = 'android-36',
+    [string]$KeyStore,
+    [int]$VersionCode = 1,
+    [switch]$Demo,
+    [switch]$Offline
+)
+$ErrorActionPreference = 'Stop'
+function Invoke-Checked {
+    $program, $parameters = $args
+    & $program @parameters
+    if ($LASTEXITCODE) { throw "$program failed ($LASTEXITCODE)" }
+}
+if (!$Sdk) { $Sdk = "$env:LOCALAPPDATA\Android\Sdk" }
+if (!$Ndk) { $Ndk = "$Sdk\ndk\28.2.13676358" }
+if ($VersionCode -lt 1) { throw 'VersionCode must be positive' }
+$tools = "$Sdk\build-tools\$BuildTools"
+$platformJar = "$Sdk\platforms\$Platform\android.jar"
+$bin = "$Ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
+$root = Split-Path -Parent $PSScriptRoot
+$arch = 'aarch64-linux-android'
+$work = "$root\target\android\$([guid]::NewGuid())"
+$suffix = if ($Demo) { '-demo' } else { '' }
+$out = "$root\dist\local-state-gateway-arm64$suffix.apk"
+if ($KeyStore) { $KeyStore = (Resolve-Path -LiteralPath $KeyStore).Path }
+$env:CC_aarch64_linux_android = "$bin\aarch64-linux-android28-clang.cmd"
+$env:AR_aarch64_linux_android = "$bin\llvm-ar.exe"
+$env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $env:CC_aarch64_linux_android
+$homeDir = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
+$env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = '-C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols'
+if ($homeDir -notmatch '\s') { $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS += " --remap-path-prefix=$homeDir=cargo" }
+if ($root -notmatch '\s') { $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS += " --remap-path-prefix=$root=." }
+foreach ($file in $platformJar, $env:CC_aarch64_linux_android, "$tools\aapt2.exe", "$tools\d8.bat", "$tools\apksigner.bat", "$tools\zipalign.exe") {
+    if (!(Test-Path -LiteralPath $file)) { throw "Missing Android SDK/NDK component $file" }
+}
+Push-Location $root
+try {
+    $flags = @('build','--locked','--release','--target',$arch,'--bin','lsg-server','--target-dir',"$root\target")
+    if ($Offline) { $flags += '--offline' }
+    Invoke-Checked cargo @flags
+    New-Item -ItemType Directory -Force -Path "$work\classes", "$work\lib\arm64-v8a", "$root\dist" | Out-Null
+    Set-Location $work
+    Copy-Item -LiteralPath "$root\target\$arch\release\lsg-server" -Destination lib\arm64-v8a\libgateway.so
+    $xml = Get-Content "$PSScriptRoot\AndroidManifest.xml" -Raw
+    if ($Demo) {
+        $xml = $xml.Replace('package="org.example.localstategateway"', 'package="org.example.localstategateway.demo"').Replace('android:label="Local State Gateway"', 'android:label="Local State Gateway Demo"')
+    }
+    $xml.Replace('versionCode="1"', "versionCode=""$VersionCode""") | Set-Content AndroidManifest.xml -Encoding utf8NoBOM
+    Invoke-Checked javac "-Xlint:-options" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$tools\core-lambda-stubs.jar;$platformJar" -d classes "$PSScriptRoot\Main.java" "$PSScriptRoot\Host.java"
+    Invoke-Checked jar cf app.jar -C classes .
+    Invoke-Checked "$tools\d8.bat" --min-api 28 --lib $platformJar --output . app.jar
+    Invoke-Checked "$tools\aapt2.exe" link -I $platformJar --manifest AndroidManifest.xml -o base.apk
+    Invoke-Checked jar u0f base.apk classes.dex lib/arm64-v8a/libgateway.so
+    Invoke-Checked "$tools\zipalign.exe" -P 16 -f 4 base.apk aligned.apk
+    $options = @()
+    if (!$KeyStore) {
+        $KeyStore = "$HOME\.android\lsg-local.p12"
+        New-Item -ItemType Directory -Force -Path "$HOME\.android" | Out-Null
+        if (!(Test-Path -LiteralPath $KeyStore)) {
+            Invoke-Checked keytool -genkeypair -keystore $KeyStore -storetype PKCS12 -storepass android -alias local -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Local Test Only"
+        }
+        $options = @('--ks-pass','pass:android')
+    }
+    Invoke-Checked "$tools\apksigner.bat" sign --ks $KeyStore @options --out signed.apk aligned.apk
+    Invoke-Checked "$tools\zipalign.exe" -c -P 16 4 signed.apk
+    Invoke-Checked "$tools\apksigner.bat" verify --verbose signed.apk
+    Copy-Item signed.apk -Destination $out -Force
+    Write-Output $out
+    Get-FileHash $out
+} finally {
+    Pop-Location
+}

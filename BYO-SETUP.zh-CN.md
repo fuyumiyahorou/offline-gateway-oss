@@ -1,4 +1,6 @@
-# BYO 中文上手指南（Windows）
+# BYO 中文上手指南（Windows 和 Android）
+
+手机端请直接看[构建 Android 手机伴侣 APK](#构建-android-手机伴侣-apk)。只有构建源码才需要安装开发工具。
 
 [English guide](BYO-SETUP.md) · 适用于已经编译好的 Windows 64 位版。**不用安装 Rust，也不用读源代码。**
 
@@ -301,3 +303,73 @@ cold = "state/audit/slot-1.sqlite"
 ### 仅供制作本地资源包时使用
 
 运行 `python scripts/replay_banners.py manifest.json pages-new.json`。输入 JSON 包含章节数组 `wars`（id、bannerId、parentWarId）、按纹理页分组的图片信息数组 `pages`（name、width、height 和原坐标）、入口编号 `root`、重玩章节编号偏移量 `offset` 和映射表 `overrides`（章节编号字符串对应已有图片名）。入口和缺少原图的章节需指定映射。工具只输出新图片信息，制包者还需写回图集并重建资源清单和路由索引。公开包不含游戏资源。
+
+## 构建 Android 手机伴侣 APK
+
+只用电脑服务端可以跳过本节。手机伴侣把同一套 Rust 网关放进 Android 应用，支持本机服务启停和首次导入。适用于 Android 9 及以上的 ARM64 设备。公开版有独立包名，不会接管其他伴侣的存档，也不包含客户端、游戏资源或专用同步功能。
+
+### 1. 准备工具（只需一次）
+
+1. 在 GitHub 仓库首页点 **Code → Download ZIP**，解压到路径较短的文件夹，例如 `C:\lsg`。打开能看到 `Cargo.toml` 和 `android` 的那一层。只有 Windows 发布包时，需要另外下载源码。
+2. 安装 PowerShell 7、Rust 稳定版（rustup，Windows MSVC）、Visual Studio 2022 生成工具（勾选“使用 C++ 的桌面开发”及 Windows SDK）、JDK 21 和 Android Studio。把 JDK 的 bin 目录加入 Path。
+3. 在 Android Studio 的 **SDK Manager** 记下 Android SDK Location。勾选 **Show Package Details**，安装 SDK Platform 36、Build-Tools 36.0.0、NDK (Side by side) 28.2.13676358。想用 USB 安装时再选 Platform-Tools。
+4. 在源码文件夹空白处右键，选择“在终端中打开”，使用 PowerShell 7。以下每行单独执行，报错就先停下来。
+
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:ANDROID_NDK_HOME = "$env:ANDROID_HOME\ndk\28.2.13676358"
+Get-ChildItem "$env:ANDROID_HOME\platforms" -Name
+Get-Command pwsh,cargo,rustup,javac,jar,keytool,java
+rustup target add aarch64-linux-android
+```
+
+如果 SDK 装在其他盘，把第一行的引号内换成自己的 SDK Location。NDK 路径应指向能看到 `toolchains` 的目录。下面按本机测试使用的 `android-36.1` 演示。如果上方列出的是 `android-36`，请把后续的 `android-36.1` 换成 `android-36`。
+
+项目默认离线构建。新电脑没有依赖缓存时，在允许联网下载 Rust 依赖的环境执行一次下方命令。已有完整缓存可跳过，离线电脑需先准备与 Cargo.lock 匹配的缓存。
+
+```powershell
+cargo --config net.offline=false fetch --locked
+```
+
+### 2. 构建和安装
+
+先做一个可独立安装的演示版。第一次编译会比较久，看到 `Verifies`、APK 路径和 SHA-256 后再继续。
+
+```powershell
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -Demo
+```
+
+打开 `dist` 文件夹，将 `local-state-gateway-arm64-demo.apk` 拖入模拟器，或复制到手机后点击安装。打开 **Local State Gateway Demo**，点 **Test native gateway**，显示 **Native test passed** 即表示手机能运行网关。此步骤不用准备任何数据。
+
+需要使用自己准备的运行数据时，去掉 `-Demo` 构建正式通用版。
+
+```powershell
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline
+```
+
+产物是 `dist\local-state-gateway-arm64.apk`，包名为 `org.example.localstategateway`。演示版包名多一个 `.demo`。两者的数据相互独立，但共用端口，请先停止另一端服务。
+
+### 3. 跑一次完整演示（可选）
+
+再准备 Python 3.11 以上和 OpenSSL 3。安装 Git for Windows 且使用默认路径的用户可以直接试下列命令。若已将 OpenSSL 加入 Path，可去掉最后的 `--openssl` 及其路径。
+
+```powershell
+cargo build --locked --offline --release --bin lsg-server
+python .\android\demo.py .\dist\demo.zip --openssl "C:\Program Files\Git\usr\bin\openssl.exe"
+```
+
+将 `demo.zip` 原样复制到手机的 Download 文件夹。打开**演示版**，点 **Import trusted profile ZIP**，选这个压缩包。看到 **Profile ready** 后点 **Start**。用完点 **Stop**，显示 **Stopped** 后再退出。演示使用随机数据和有效期 7 天的自签名测试证书。压缩包含临时私钥，请勿上传或转发。再次生成时请换一个新文件名。
+
+### 4. 导入自己的数据与升级
+
+- 只导入自己制作、可信的移动运行包。首次导入后不能覆盖。正式版不要导入演示包。工具不会把 Windows 目录自动转换成手机运行包。
+- ZIP 根目录直接放 `config.toml`、`private-tls.json` 和配置引用的文件，路径均使用相对路径。不要多套一层目录或放入 `admin.key`。应用会自行生成管理密钥。解压上限 8 GiB、65536 项。
+- 配置要求为 `network.bind = "127.0.0.1"`，端口 game_port 为 8893，companion_port 为 8894。省略 tls_port 时在 8893 提供 HTTPS。启用 business.enabled 并提供 runtime_pack。设置 assets.micro 为 true，准备 SQLite 路由表、已编码清单及至少一个 overlays 目录。私有 TLS 文件中的 address 及 peers 只用 127.0.0.1，省略 companion。完整合成例子见 `android/demo.py`。
+- 默认测试签名保存在 `$HOME\.android\lsg-local.p12`，密码公开，仅用于本机测试。长期使用时请从第一次安装起选用自己的签名。以下命令在用户目录创建专用密钥，按提示输入密码并妥善备份，创建命令只运行一次。
+
+```powershell
+keytool -genkeypair -keystore "$HOME\lsg-private.p12" -storetype PKCS12 -alias gateway -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Local Gateway"
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -KeyStore "$HOME\lsg-private.p12" -VersionCode 2
+```
+
+后续更新复用相同密钥并递增 VersionCode，覆盖安装即可。若提示签名冲突，先核对包名和签名，不要卸载清数据。若提示缺少 SDK 组件，核对目录和版本。若显示导入失败，先查看停在哪一步，检查 ZIP 顶层、证书、配置和端口占用。

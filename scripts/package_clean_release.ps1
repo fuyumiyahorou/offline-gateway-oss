@@ -194,8 +194,9 @@ def source():
     paths = run("git", "ls-tree", "-rz", "--name-only", commit).rstrip("\0").split("\0")
     for path in paths:
         require(Path(path).is_file() and not Path(path).is_symlink()
-                and Path(path).suffix in {"", ".toml", ".rs", ".md", ".lock",
-                                          ".html", ".css", ".json", ".py", ".ps1"},
+                and (path in {"android/AndroidManifest.xml", "android/Main.java", "android/Host.java"}
+                     or Path(path).suffix in {"", ".toml", ".rs", ".md", ".lock",
+                                          ".html", ".css", ".json", ".py", ".ps1"}),
                 "unreviewed source path: " + path)
     return commit, paths
 

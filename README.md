@@ -2,6 +2,8 @@
 
 [简体中文 · Windows 新手安装与启动](BYO-SETUP.zh-CN.md) | [English · BYO setup](BYO-SETUP.md)
 
+[Android companion source](android/) · [构建手机伴侣 APK](BYO-SETUP.zh-CN.md#构建-android-手机伴侣-apk) · [Android build guide](BYO-SETUP.md#build-the-android-companion-apk)
+
 A local Rust workspace for offline protocol research and persistent simulations.
 Start with [BYO setup](BYO-SETUP.md) for an isolated synthetic run or your own compatible data.
 The [scope statement](COMPATIBILITY-AND-NON-AFFILIATION.md) describes distribution boundaries.

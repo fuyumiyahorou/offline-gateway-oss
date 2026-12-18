@@ -1,5 +1,7 @@
 # Run Local State Gateway
 
+[Build the Android companion APK](#build-the-android-companion-apk) from a source checkout.
+
 Choose a disposable synthetic profile first. For private use, create a separate directory outside the checkout, copy `config.example.toml` to `config.toml` there, and follow the input checklist. All relative paths in the configuration resolve beside that file. Use UTF-8 without a byte order mark and avoid parent traversal.
 
 ## 1. Build and test without external data
@@ -111,3 +113,38 @@ Back up saves and assets, update the stopped gateway, then log in and return hom
 Blank banners require a matching local atlas, storage manifest and route index. Restart the gateway and client after updating them. The executable contains no artwork.
 
 For pack builders, run `python scripts/replay_banners.py manifest.json pages-new.json`. Supply JSON containing wars (id, bannerId, parentWarId), pages (arrays of sprites with name, width, height and coordinates), root (menu ID), offset (replay chapter ID delta) and overrides (string chapter IDs mapped to existing sprite names for the root and missing sources). Import the resulting page arrays into your atlas and regenerate both indexes. The tool only produces metadata.
+
+## Build the Android companion APK
+
+Use the source checkout on Windows with PowerShell 7, a current stable MSVC Rust toolchain, Visual Studio C++ build tools and Windows SDK, JDK 21 on PATH, Android SDK Platform 36, Build-Tools 36.0.0 and NDK 28.2.13676358. The target is ARM64 Android 9 or later. The host starts and stops the local Rust server and imports one private profile. It has an independent package ID and no client or third-party assets.
+
+Run from the workspace root. Set the SDK path to the actual SDK Manager location. For a fresh Cargo cache on a network-enabled build machine, first run `cargo --config net.offline=false fetch --locked`. Otherwise supply the matching cache. Use the installed platform directory name in place of android-36.1 if needed.
+
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:ANDROID_NDK_HOME = "$env:ANDROID_HOME\ndk\28.2.13676358"
+Get-ChildItem "$env:ANDROID_HOME\platforms" -Name
+rustup target add aarch64-linux-android
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -Demo
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline
+```
+
+The script builds the Rust executable, compiles Java, packages, aligns and verifies a locally signed APK. Install `dist/local-state-gateway-arm64-demo.apk` on your device or emulator. Tap **Test native gateway** and expect **Native test passed**. The regular build is `dist/local-state-gateway-arm64.apk` with ID `org.example.localstategateway`. The demo adds `.demo`. Each has its own storage. Stop one before using the other.
+
+For an end-to-end demo, use Python 3.11+ and OpenSSL 3. Omit the final option if OpenSSL is on PATH.
+
+```powershell
+cargo build --locked --offline --release --bin lsg-server
+python .\android\demo.py .\dist\demo.zip --openssl "C:\Program Files\Git\usr\bin\openssl.exe"
+```
+
+Copy the ZIP to Downloads. In **Local State Gateway Demo**, choose **Import trusted profile ZIP**, select it, wait for **Profile ready**, then use **Start** and **Stop**. The private demo contains generated credentials and a seven-day self-signed certificate. Never share it. Use a new output name for each run.
+
+Only import trusted self-prepared mobile profiles. Import is one-time, with a limit of 65,536 entries and 8 GiB expanded. Keep config.toml, private-tls.json and all referenced files at their relative paths from the ZIP root. Omit admin.key, which the app generates. Bind to 127.0.0.1, use game_port 8893 and companion_port 8894, omit tls_port for HTTPS on 8893, enable business with a runtime_pack and set assets.micro to true. Supply compiled SQLite routes, an encoded index and an overlay directory. Restrict TLS address and peers to 127.0.0.1 and omit the companion TLS listener. See android/demo.py for a working example. Desktop data requires separate preparation.
+
+The default test key in `$HOME\.android\lsg-local.p12` uses a public password. For persistent use, create your own key once and specify it from the first install. Back it up outside Git. Reuse it and increment VersionCode on upgrades. A signature mismatch requires the original signing key to preserve data.
+
+```powershell
+keytool -genkeypair -keystore "$HOME\lsg-private.p12" -storetype PKCS12 -alias gateway -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Local Gateway"
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -KeyStore "$HOME\lsg-private.p12" -VersionCode 2
+```
