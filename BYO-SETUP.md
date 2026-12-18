@@ -148,3 +148,11 @@ The default test key in `$HOME\.android\lsg-local.p12` uses a public password. F
 keytool -genkeypair -keystore "$HOME\lsg-private.p12" -storetype PKCS12 -alias gateway -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Local Gateway"
 pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -KeyStore "$HOME\lsg-private.p12" -VersionCode 2
 ```
+
+## Incremental Android asset sync
+
+Use a trusted kit for the installed package and signing key. The generic host backs up the profile's state directory. Keep the client closed and the gateway stopped. Connect one authorized USB device and keep it unlocked. Install PowerShell 7 and Android SDK Platform-Tools. Extract the complete kit and run `Sync-Assets.cmd`. Use `Sync-Assets.ps1 -DryRun` for a local file check or specify `-Serial` and `-Adb` for a particular device and tool.
+
+The script updates the APK in place if needed, exports the state tree to `$HOME\LocalGatewayBackups`, verifies every SHA-256 digest, pushes only pending assets and checks state again. Keep backups private. Repeating the operation still backs up state. Do not uninstall, clear data or change profiles. On an unexpected baseline, obtain the matching kit. Files are replaced individually, so after interruption leave the service stopped and rerun the same kit before starting it.
+
+For kit builders, add `-AssetManifest path\to\asset-sync.tsv` to the Android build command, increment VersionCode and reuse the installed signing key. Each UTF-8 row has three tab-separated fields in order, old lowercase SHA-256 (or a dash for an absent file), new lowercase SHA-256 and relative path. Use only bin, txt and sqlite files under assets/ or input/assets/. Package the resulting signed APK as companion.apk beside Sync-Assets.ps1, Sync-Assets.cmd and the matching relative asset tree. The APK pins the manifest. For the demo, pass `-Package org.example.localstategateway.demo` to the PowerShell script. See the [worked demo](BYO-SETUP.zh-CN.md#手机资源一键增量同步). Never commit private kits.

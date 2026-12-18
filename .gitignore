@@ -21,3 +21,8 @@ __pycache__/
 *.p12
 *.idsig
 /android/*.zip
+
+/android/companion.apk
+/android/assets/
+/android/input/
+/android/asset-sync.tsv

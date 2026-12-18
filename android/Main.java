@@ -26,6 +26,7 @@ public final class Main extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        getExternalFilesDir(null); // Create the app-owned USB exchange directory.
         profile = new File(getFilesDir(), "profile");
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -56,7 +57,29 @@ public final class Main extends Activity {
             status.postDelayed(this, 400);
         }
     };
-    @Override protected void onResume() { super.onResume(); refresh.run(); }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+    }
+    @Override protected void onResume() {
+        super.onResume(); refresh.run();
+        String ticket = getIntent().getStringExtra("assetSync");
+        getIntent().removeExtra("assetSync");
+        if (ticket == null || !ticket.matches("[0-9a-f]{32}") || Host.active
+                || !working.compareAndSet(false, true)) return;
+        boolean apply = getIntent().getBooleanExtra("apply", false);
+        Host.state = "Verifying assets and state";
+        new Thread(() -> {
+            try {
+                new AssetSync(this, profile, "state", ticket).run(apply);
+                Host.state = apply ? "Assets verified. State unchanged." : "Waiting for backup verification";
+            } catch (Exception error) {
+                Host.state = "Asset sync failed. Check the desktop log.";
+            } finally {
+                working.set(false);
+            }
+        }).start();
+    }
     @Override protected void onPause() { status.removeCallbacks(refresh); super.onPause(); }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {

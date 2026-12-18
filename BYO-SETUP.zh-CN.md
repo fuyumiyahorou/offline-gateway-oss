@@ -373,3 +373,37 @@ pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -KeySt
 ```
 
 后续更新复用相同密钥并递增 VersionCode，覆盖安装即可。若提示签名冲突，先核对包名和签名，不要卸载清数据。若提示缺少 SDK 组件，核对目录和版本。若显示导入失败，先查看停在哪一步，检查 ZIP 顶层、证书、配置和端口占用。
+
+## 手机资源一键增量同步
+
+适用于已导入运行包、存档位于应用内 `state` 目录的通用伴侣。使用其他包名的本地版本时，请用该版本配套的同步套件。两种签名和存档不能混用。
+
+### 已拿到配套更新包
+
+1. 在电脑上安装 PowerShell 7 和 Android SDK Platform-Tools。解压整个可信的更新包，保留脚本、签名 APK 和资源的相对位置。无需自己编译。
+2. 退出客户端，在手机伴侣里点 **Stop**。只连接一台手机，打开 USB 调试并允许本机连接。保持手机解锁、伴侣在前台。
+3. 双击 `Sync-Assets.cmd`。如果已有安装包与目标不一致，脚本先执行同签名覆盖升级。请勿卸载或清除数据。资源写入前会把状态目录导出到电脑上的 `$HOME\LocalGatewayBackups` 并逐文件核对 SHA-256。
+4. 等待“存档逐文件一致”，再启动伴侣。第二次执行仍会备份，正常情况下资源上传量为 0。电脑备份包含个人数据，请单独保管，不要传到仓库。
+5. 多台设备时在解压目录打开 PowerShell，运行 `adb devices` 查设备号，再运行 `.\Sync-Assets.ps1 -Serial '设备号'`。找不到 adb 时追加 `-Adb '完整路径\adb.exe'`。仅核对本地清单请用 `-DryRun`。
+
+出现 `Different baseline` 时，现有资源与更新包要求不一致，请核对配置和原版本。中断时保留备份，保持服务停止，排除连接或空间问题后重新执行。更新过程中不要切换配置或操作存档。每个文件单独替换，突然断电可能需要重跑。
+
+### 如何制作配套包
+
+以下示例接着前面的演示版操作，假定已导入原始 demo.zip，演示版初始版本号为 1。在仓库根目录用 PowerShell 7 执行。演示文件仅用于本地验证。
+
+```powershell
+$kit = ".\dist\sync-demo"
+New-Item -ItemType Directory -Force "$kit\input\assets" | Out-Null
+Copy-Item .\android\Sync-Assets.ps1, .\android\Sync-Assets.cmd $kit
+$old = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("Local sample`n"))).ToLowerInvariant()
+"Local sample updated" | Set-Content "$kit\input\assets\sample.txt" -Encoding utf8NoBOM
+$new = (Get-FileHash "$kit\input\assets\sample.txt").Hash.ToLowerInvariant()
+"$old`t$new`tinput/assets/sample.txt" | Set-Content "$kit\asset-sync.tsv" -Encoding utf8NoBOM
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -Demo -VersionCode 2 -AssetManifest "$kit\asset-sync.tsv"
+if ($LASTEXITCODE) { throw "Build failed" }
+Copy-Item .\dist\local-state-gateway-arm64-demo.apk "$kit\companion.apk"
+& "$kit\Sync-Assets.ps1" -Package org.example.localstategateway.demo
+```
+
+正式通用版构建时去掉 `-Demo`，使用原签名、递增版本号，复制对应正式 APK 为 `companion.apk`。正式版可直接使用套件中的 CMD。清单每行按顺序写旧文件 SHA-256、新文件 SHA-256 和相对路径，三列用制表符分隔，哈希小写，新增文件的旧哈希填 `-`。只允许 `assets/` 或 `input/assets/` 下的 bin、txt、sqlite 资源。每套数据必须提供匹配的资源和索引。清单随 APK 签名，修改后必须重建。请勿将本地资源、存档、密钥或安装包加入源码仓库。

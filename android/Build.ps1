@@ -5,6 +5,7 @@ param(
     [string]$BuildTools = '36.0.0',
     [string]$Platform = 'android-36',
     [string]$KeyStore,
+    [string]$AssetManifest,
     [int]$VersionCode = 1,
     [switch]$Demo,
     [switch]$Offline
@@ -26,6 +27,7 @@ $arch = 'aarch64-linux-android'
 $work = "$root\target\android\$([guid]::NewGuid())"
 $suffix = if ($Demo) { '-demo' } else { '' }
 $out = "$root\dist\local-state-gateway-arm64$suffix.apk"
+if ($AssetManifest) { $AssetManifest = (Resolve-Path -LiteralPath $AssetManifest).Path }
 if ($KeyStore) { $KeyStore = (Resolve-Path -LiteralPath $KeyStore).Path }
 $env:CC_aarch64_linux_android = "$bin\aarch64-linux-android28-clang.cmd"
 $env:AR_aarch64_linux_android = "$bin\llvm-ar.exe"
@@ -50,11 +52,16 @@ try {
         $xml = $xml.Replace('package="org.example.localstategateway"', 'package="org.example.localstategateway.demo"').Replace('android:label="Local State Gateway"', 'android:label="Local State Gateway Demo"')
     }
     $xml.Replace('versionCode="1"', "versionCode=""$VersionCode""") | Set-Content AndroidManifest.xml -Encoding utf8NoBOM
-    Invoke-Checked javac "-Xlint:-options" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$tools\core-lambda-stubs.jar;$platformJar" -d classes "$PSScriptRoot\Main.java" "$PSScriptRoot\Host.java"
+    Invoke-Checked javac "-Xlint:-options" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$tools\core-lambda-stubs.jar;$platformJar" -d classes "$PSScriptRoot\Main.java" "$PSScriptRoot\Host.java" "$PSScriptRoot\AssetSync.java"
     Invoke-Checked jar cf app.jar -C classes .
     Invoke-Checked "$tools\d8.bat" --min-api 28 --lib $platformJar --output . app.jar
     Invoke-Checked "$tools\aapt2.exe" link -I $platformJar --manifest AndroidManifest.xml -o base.apk
     Invoke-Checked jar u0f base.apk classes.dex lib/arm64-v8a/libgateway.so
+    if ($AssetManifest) {
+        New-Item -ItemType Directory assets | Out-Null
+        Copy-Item -LiteralPath $AssetManifest -Destination assets\asset-sync.tsv
+        Invoke-Checked jar u0f base.apk assets/asset-sync.tsv
+    }
     Invoke-Checked "$tools\zipalign.exe" -P 16 -f 4 base.apk aligned.apk
     $options = @()
     if (!$KeyStore) {
