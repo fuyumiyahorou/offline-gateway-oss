@@ -517,7 +517,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lsg-assets-master"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "csv",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "lsg-config"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "serde",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "lsg-crypto-codec"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "base64",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "lsg-json"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "lsg-server"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "axum",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "lsg-store"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "lsg-crypto-codec",

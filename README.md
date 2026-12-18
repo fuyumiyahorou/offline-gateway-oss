@@ -2,6 +2,8 @@
 
 [简体中文 · Windows 新手安装与启动](BYO-SETUP.zh-CN.md) | [English · BYO setup](BYO-SETUP.md)
 
+[手机资源增量同步](BYO-SETUP.zh-CN.md#手机资源一键增量同步) · [USB asset sync](BYO-SETUP.md#incremental-android-asset-sync)
+
 [Android companion source](android/) · [构建手机伴侣 APK](BYO-SETUP.zh-CN.md#构建-android-手机伴侣-apk) · [Android build guide](BYO-SETUP.md#build-the-android-companion-apk)
 
 A local Rust workspace for offline protocol research and persistent simulations.
