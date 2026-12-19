@@ -227,8 +227,9 @@ pub fn read(
         }
     }
     let mut wrappers = admitted;
-    let fallback =
-        allowed && wrappers.is_empty() && ((quest, phase) == (1000003, 1) || followers.is_empty());
+    let fallback = wrappers.is_empty()
+        && ((allowed && ((quest, phase) == (1000003, 1) || followers.is_empty()))
+            || (p["isNpcOnly"] == true && history_guest(master, quest, phase)));
     if fallback {
         wrappers.push(guest_wrapper(master, quest, phase)?);
     }
@@ -273,4 +274,34 @@ pub(super) fn guest_wrapper(master: &Value, quest: i64, phase: i64) -> Result<Va
     Ok(
         json!({"svtEquipIds":[],"id":id,"questId":quest,"questPhase":phase,"priority":0,"leaderSvtId":1,"flag":0,"npcScript":"{}","openedAt":0,"closedAt":0}),
     )
+}
+
+// The offline T3/T4 projection retires timed event decks. Only a phase
+// without any source wrapper may use the offline guest in an NPC-only menu.
+// A locked, expired or conditionally hidden NPC is not an empty source.
+fn history_guest(master: &Value, quest: i64, phase: i64) -> bool {
+    historical::family(master, quest).is_some_and(|family| {
+        matches!(family["tier"].as_str(), Some("T3" | "T4"))
+            && list(family, "quests")
+                .any(|r| r["id"] == quest && list(r, "combat").any(|p| *p == phase))
+    }) && !list(master, "npcFollower").any(|r| r["questId"] == quest && r["questPhase"] == phase)
+}
+
+#[cfg(test)]
+mod history_guest_tests {
+    use super::*;
+
+    #[test]
+    fn guest_requires_empty_projected_combat_phase() {
+        let mut master = json!({"_history":[{"tier":"T3","quests":[{"id":17,"combat":[2]}]}],
+            "npcFollower":[{"questId":17,"questPhase":1}]});
+        assert!(history_guest(&master, 17, 2));
+        assert!(!history_guest(&master, 17, 3));
+        assert!(!history_guest(&master, 18, 2));
+        master["npcFollower"][0]["questPhase"] = json!(2);
+        assert!(!history_guest(&master, 17, 2));
+        master["npcFollower"] = json!([]);
+        master["_history"][0]["tier"] = json!("T1");
+        assert!(!history_guest(&master, 17, 2));
+    }
 }

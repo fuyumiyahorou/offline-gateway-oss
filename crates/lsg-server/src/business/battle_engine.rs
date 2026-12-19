@@ -129,6 +129,48 @@ fn clear_gifts(
     }
     Ok(gifts)
 }
+// A mixed history clear can award recruitment and points together. Route
+// only master-bound points belonging to this family through the same
+// inventory path used for item-only history clears.
+fn history_point(master: &Value, quest: i64, gift: &Value) -> Result<bool> {
+    let Some(family) = historical::family(master, quest) else {
+        return Ok(false);
+    };
+    if gift["type"] != 2 {
+        return Ok(false);
+    }
+    let Some(item) = rows(master, "mstItem")?
+        .iter()
+        .find(|i| i["id"] == gift["objectId"] && i["type"] == 14)
+    else {
+        return Ok(false);
+    };
+    ensure!(
+        item["eventId"].as_i64().is_some_and(|id| id > 0)
+            && rows(family, "events")?.contains(&item["eventId"])
+            && item["isPresent"] == false
+            && item["eventGroupId"] == 0
+            && item["script"]["eventId"] == item["eventId"]
+            && pack::group(
+                master,
+                "mstGift",
+                gift["id"].as_i64().context("history gift ID")?
+            )?
+            .contains(gift),
+        "history points outside reward family"
+    );
+    Ok(true)
+}
+
+#[test]
+fn unrelated_event_points_are_rejected() {
+    let master = json!({"_history":[{"events":[9],"quests":[{"id":17}]}],
+        "mstItem":[{"id":21,"type":14,"eventId":10,"eventGroupId":0,"isPresent":false,"script":{"eventId":10}}]});
+    let gift = json!({"id":40,"type":2,"objectId":21});
+    assert!(history_point(&master, 17, &gift).is_err());
+    assert!(!history_point(&master, 18, &gift).unwrap());
+}
+
 fn progress_clear(
     master: &Value,
     tables: Value,
@@ -288,6 +330,18 @@ fn progress_clear(
             display.push(json!({"type":gift["type"],"objectId":gift["objectId"],"num":1,"isNew":right["granted"],"isGetEffect":false,"userSvtId":0,"limitCount":0,"isSkipSvtDetail":false,"overwriteTitleSprite":null}));
         }
     }
+    let mut ordinary = Vec::new();
+    for gift in direct {
+        if history_point(master, request.key.0, &gift)? {
+            let item = gift["objectId"].as_i64().context("history point item")?;
+            let amount = gift["num"].as_i64().context("history point amount")?;
+            present::item_credit(master, &mut after, item, amount, at)?;
+            display.push(json!({"type":2,"objectId":item,"num":amount,"isNew":false,"isGetEffect":false,"userSvtId":0,"limitCount":gift["limitCount"],"isSkipSvtDetail":false,"overwriteTitleSprite":null}));
+        } else {
+            ordinary.push(gift);
+        }
+    }
+    let direct = ordinary;
     if !direct.is_empty() {
         let (_, infos) = story_item_rewards::apply_to(
             master,
@@ -3551,7 +3605,12 @@ impl Engine {
                 &entry["nice"],
             )?;
             let draw = battle_drops::roll(&policy, seed)?;
-            self.drops.attach(&self.chest, &mut battle, &draw)?;
+            self.drops.attach_inner(
+                &self.chest,
+                &mut battle,
+                &draw,
+                (kind == "history").then_some(&entry["nice"]),
+            )?;
             (policy, draw, None)
         };
         if let Some(model) = extended.filter(|_| kind == "pre-russia") {

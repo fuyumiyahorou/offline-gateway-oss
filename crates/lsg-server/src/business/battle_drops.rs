@@ -30,6 +30,49 @@ fn falsy(value: &Value) -> bool {
         Value::Object(v) => v.is_empty(),
     }
 }
+// History packs flatten combat to the initial enemies but retain the full
+// source drop pools. Keep the draw coordinates intact for settlement.
+fn history_slot(stage: &Value, slots: &[Value], position: usize) -> Result<usize> {
+    let enemies = rows(stage, "enemies")?;
+    let source = enemies
+        .get(position)
+        .context("missing history drop source")?;
+    let initial = |e: &Value| e.get("deck").is_none_or(|v| v == "enemy");
+    let visible: Vec<_> = enemies.iter().filter(|e| initial(e)).collect();
+    ensure!(
+        !slots.is_empty()
+            && visible.len() == slots.len()
+            && visible
+                .iter()
+                .zip(slots)
+                .all(|(e, s)| e["npcId"].is_number() && e["npcId"] == s["npcId"]),
+        "history loot roster mismatch"
+    );
+    if initial(source) {
+        return Ok(enemies[..position].iter().filter(|e| initial(e)).count());
+    }
+    let role = source["deck"].as_str().context("history enemy role")?;
+    ensure!(
+        matches!(
+            role,
+            "shift" | "call" | "change" | "skillShift" | "missionTargetSkillShift" | "transform"
+        ),
+        "unknown history enemy role"
+    );
+    // Prefer the actor that triggers the extra form. Scripted reinforcements
+    // without a unique parent share the last chest display in this wave.
+    let mut parents = visible.iter().enumerate().filter(|(_, e)| {
+        e["enemyScript"][role]
+            .as_array()
+            .is_some_and(|ids| ids.contains(&source["npcId"]))
+    });
+    if let Some((index, _)) = parents.next()
+        && parents.next().is_none()
+    {
+        return Ok(index);
+    }
+    Ok(slots.len() - 1)
+}
 impl Daily {
     pub(super) fn gift_id(&self, gift: &Value) -> Result<i64> {
         let value = |key: &str| {
@@ -102,6 +145,15 @@ impl Daily {
         })
     }
     pub fn attach(&self, chest: &Value, battle: &mut Value, draw: &Value) -> Result<()> {
+        self.attach_inner(chest, battle, draw, None)
+    }
+    pub(super) fn attach_inner(
+        &self,
+        chest: &Value,
+        battle: &mut Value,
+        draw: &Value,
+        history: Option<&Value>,
+    ) -> Result<()> {
         ensure!(
             draw["seed"] == battle["seed"],
             "frozen drop seed differs from battle"
@@ -137,6 +189,15 @@ impl Daily {
                 .context("positive drop position")?;
             let decks = rows_mut(&mut battle["battleInfo"], "enemyDeck")?;
             let deck = decks.get_mut(wave).context("drop wave outside battle")?;
+            let position = if let Some(nice) = history {
+                let stage = rows(nice, "stages")?
+                    .iter()
+                    .find(|s| s["wave"] == drop["wave"])
+                    .context("missing history drop wave")?;
+                history_slot(stage, rows(deck, "svts")?, position)?
+            } else {
+                position
+            };
             let slot = rows_mut(deck, "svts")?
                 .get_mut(position)
                 .context("drop position outside battle")?;
@@ -357,4 +418,49 @@ pub fn verify(path: &std::path::Path) -> Result<Value> {
     }
     ensure!(count > 0, "empty drop vectors");
     Ok(json!({"passed":true,"cases":count,"rejected":rejected,"complete_masters_decoded":0}))
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn history_chests_follow_their_visible_enemy() -> Result<()> {
+        let stage = json!({"enemies":[
+            {"npcId":11,"deck":"enemy","enemyScript":{"shift":[22]}},
+            {"npcId":22,"deck":"shift"},
+            {"npcId":33,"deck":"enemy"},
+            {"npcId":44,"deck":"call"}
+        ]});
+        let slots = [json!({"npcId":11}), json!({"npcId":33})];
+        assert_eq!(history_slot(&stage, &slots, 1)?, 0);
+        assert_eq!(history_slot(&stage, &slots, 2)?, 1);
+        assert_eq!(history_slot(&stage, &slots, 3)?, 1);
+        assert!(history_slot(&stage, &slots, 4).is_err());
+        assert!(history_slot(&stage, &slots[..1], 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn history_attachment_preserves_draw_and_ordinary_bounds() -> Result<()> {
+        let model = Daily {
+            items: BTreeSet::new(),
+            servants: BTreeSet::new(),
+            aliases: BTreeMap::from([((2, 9, 1), (7, Value::Null, false))]),
+        };
+        let draw = with_seal(json!({"seed":21,"drops":[{"wave":1,"position":2,
+            "gift":{"type":2,"objectId":9,"num":1,"lv":0}}]}))?;
+        let original = draw.clone();
+        let nice = json!({"stages":[{"wave":1,"enemies":[{"npcId":1},{"deck":"call","npcId":2}]}]});
+        let mut battle =
+            json!({"seed":21,"battleInfo":{"enemyDeck":[{"svts":[{"npcId":1,"dropInfos":[]}]}]}});
+        assert!(model.attach(&json!({}), &mut battle, &draw).is_err());
+        model.attach_inner(&json!({}), &mut battle, &draw, Some(&nice))?;
+        assert_eq!(
+            battle["battleInfo"]["enemyDeck"][0]["svts"][0]["dropInfos"][0]["objectId"],
+            9
+        );
+        assert_eq!(draw, original);
+        Ok(())
+    }
 }
