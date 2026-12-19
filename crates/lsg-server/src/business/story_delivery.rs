@@ -1,5 +1,80 @@
 //! First-progress gift preparation and shared present-box delivery proposal.
 use super::*;
+// These first-clear rewards use the same wallet and item tables as battle drops.
+// Limit the extra paths to unmodified source rows for the current phase.
+fn extra_reward(master: &Value, q: i64, p: i64, gift: &Value) -> Result<bool> {
+    let id = n(gift, "objectId")?;
+    let source = n(gift, "id")?;
+    let allowed = if q == 4000100 && p == 1 {
+        gift["type"] == 2 && id == 49 && source == 461 && gift["num"] == 3
+    } else if let Some(family) = historical::family(master, q) {
+        match n(gift, "type")? {
+            15 => family["id"] == 80432 && gift["num"] == 1 && id > 0,
+            2 => {
+                let item = rows(master, "mstItem")?
+                    .iter()
+                    .find(|r| r["id"] == id)
+                    .context("history item")?;
+                item["eventId"] == 0
+                    && item["eventGroupId"] == 0
+                    && item["isPresent"] == false
+                    && match (id, n(item, "type")?) {
+                        (3, 5)
+                        | (4, 13)
+                        | (18, 22)
+                        | (48, 33)
+                        | (100 | 101, 3)
+                        | (102, 4)
+                        | (2000, 25) => !truth(&item["script"]),
+                        (200..=203, 15) => item["script"] == json!({"effectId":1}),
+                        (1001, 11) => item["script"] == json!({"effectId":1,"itemGetEffectId":4}),
+                        (94158004, 14) => family["id"] == 80612 && !truth(&item["script"]),
+                        (94000000..=94999999, 30) => {
+                            item["imageId"] == 94065901 && item["value"] == 0
+                        }
+                        (94000000..=94999999, 15 | 19 | 26 | 28 | 40) => true,
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if !allowed {
+        return Ok(false);
+    }
+    let phases = rows(master, "mstQuestPhase")?
+        .iter()
+        .filter(|r| r["questId"] == q);
+    let phase = phases
+        .clone()
+        .find(|r| r["phase"] == p)
+        .context("reward phase")?;
+    let last = phases.filter_map(|r| r["phase"].as_i64()).max();
+    let finale = last == Some(p)
+        && historical::family(master, q)
+            .and_then(|f| f["quests"].as_array())
+            .and_then(|nodes| nodes.iter().find(|node| node["id"] == q))
+            .and_then(|node| node["finale"].as_array())
+            .is_some_and(|v| v.contains(gift));
+    ensure!(
+        source > 0
+            && (finale
+                || phase["giftId"] == source
+                || last == Some(p)
+                    && rows(master, "mstQuest")?
+                        .iter()
+                        .any(|r| r["id"] == q && r["giftId"] == source))
+            && n(gift, "num")? > 0
+            && ["args", "isAdd", "eventGroupId", "fromType"]
+                .iter()
+                .all(|k| !truth(&gift[*k]))
+            && pack::group(master, "mstGift", source)?.contains(gift),
+        "unbound first-clear reward"
+    );
+    Ok(true)
+}
 pub struct Request<'a> {
     pub scope: i64,
     pub key: (i64, i64),
@@ -179,8 +254,40 @@ pub(super) fn issue_staged(
     gifts = g;
     let mut direct = Vec::new();
     let mut boxed = Vec::new();
+    let mut extra = Vec::new();
     for gift in gifts {
-        if gift["type"] == 1
+        if extra_reward(master, q, p, &gift)? {
+            let id = n(&gift, "objectId")?;
+            if gift["type"] == 15 {
+                // Photo collection markers do not recruit servants.
+                counts.insert(format!("history:photo:80432:{id}"), 1);
+            } else {
+                let mut amount = n(&gift, "num")?;
+                if id == 49 {
+                    let owned = rows(&after, "userItem")?
+                        .iter()
+                        .find(|r| r["itemId"] == id)
+                        .map(|r| n(r, "num"))
+                        .transpose()?
+                        .unwrap_or(0);
+                    ensure!((0..=9).contains(&owned), "pod balance");
+                    let overflow = (owned + amount - 9).max(0);
+                    if overflow > 0 {
+                        let mut remainder = gift.clone();
+                        remainder["num"] = json!(overflow);
+                        boxed.push(remainder);
+                        amount -= overflow;
+                    }
+                }
+                if amount > 0 {
+                    present::item_credit(master, &mut after, id, amount, at)?;
+                }
+                if id == 3 {
+                    account::wallet_projection(&mut after)?;
+                }
+            }
+            extra.push(gift);
+        } else if gift["type"] == 1
             || (interlude || historical::family(master, q).is_some()) && gift["type"] == 11
             || gift["type"] == 2 && gift["objectId"] == 7999
         {
@@ -253,6 +360,9 @@ pub(super) fn issue_staged(
     let mut detail = json!({"version":"offline-pre-russia-story-delivery-v1","quest_id":q,"phase":p,"grants":grants});
     if welfare {
         detail["welfare_quest"] = json!(true);
+    }
+    if !extra.is_empty() {
+        detail["extra_rewards"] = json!(extra);
     }
     if let Some(markers) = servant_markers {
         detail["servant_quest_markers"] = markers;
@@ -330,4 +440,25 @@ pub fn verify(path: &std::path::Path) -> Result<Value> {
     Ok(
         json!({"passed":true,"cases":cases,"rejected":rejected,"direct_inventory_credit_verified":false,"quest_lifecycle_verified":false}),
     )
+}
+
+#[test]
+fn first_clear_source_is_phase_and_family_bound() -> Result<()> {
+    let gift = json!({"id":99,"objectId":48,"type":2,"num":200});
+    let mut master = json!({"_history":[{"id":80432,"quests":[{"id":5,"finale":[gift]}]}],
+        "mstQuest":[{"id":5,"giftId":0}],
+        "mstQuestPhase":[{"questId":5,"phase":1,"giftId":0},{"questId":5,"phase":2,"giftId":0}],
+        "mstItem":[{"id":48,"type":33,"eventId":0,"eventGroupId":0,"isPresent":false,"script":{}}],
+        "mstGift":[gift]});
+    assert!(extra_reward(&master, 5, 2, &gift)?);
+    assert!(extra_reward(&master, 5, 1, &gift).is_err());
+    let mut forged = gift.clone();
+    forged["num"] = json!(201);
+    assert!(extra_reward(&master, 5, 2, &forged).is_err());
+    master["mstGift"][0] = json!({"id":99,"type":15,"objectId":100,"num":1});
+    master["mstQuestPhase"][0]["giftId"] = json!(99);
+    assert!(extra_reward(&master, 5, 1, &master["mstGift"][0])?);
+    master["_history"][0]["id"] = json!(11);
+    assert!(!extra_reward(&master, 5, 1, &master["mstGift"][0])?);
+    Ok(())
 }

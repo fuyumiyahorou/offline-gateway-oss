@@ -249,12 +249,22 @@ fn apply_policy(
             } && kind == 11
                 && item["value"] == 0
                 && !truth(&item["eventGroupId"]);
+            // Grail Front drops and Wings of Tears reset refunds.
+            // The exact source gift and quantity were checked above.
+            let historical_item = item["value"] == 0
+                && match (n(gift, "id")?, id, kind) {
+                    (94086912 | 94087009, 7998, 12) => item["script"] == json!({"effectId":1}),
+                    (94087001..=94087008, 94086901..=94086903, 15)
+                    | (94144750..=94144752, 94144704, 15) => item["script"] == json!({}),
+                    _ => false,
+                };
             let support = !truth(&item["eventGroupId"])
-                && ((kind == 12
-                    && item["value"] == 0
-                    && (((7001..=7007).contains(&id) || (7101..=7107).contains(&id))
-                        && !truth(&item["script"])
-                        || id == 7999 && item["script"] == json!({"effectId":2})))
+                && (historical_item
+                    || (kind == 12
+                        && item["value"] == 0
+                        && (((7001..=7007).contains(&id) || (7101..=7107).contains(&id))
+                            && !truth(&item["script"])
+                            || id == 7999 && item["script"] == json!({"effectId":2})))
                     || id == 80010001
                         && kind == 29
                         && item["value"] == 800100
@@ -423,5 +433,41 @@ fn first_clear_inventory_is_opt_in_and_atomic() -> Result<()> {
     let mut forged = gifts.clone();
     forged[0]["num"] = json!(99);
     assert!(apply_policy(&master, &initial, &forged, 1, true, false, true).is_err());
+    Ok(())
+}
+
+#[test]
+fn history_inventory_requires_the_source_gift_and_item() -> Result<()> {
+    let initial = json!({"userGame":[{"userId":1,"qp":1}],"userItem":[]});
+    for (source, id, kind, script) in [
+        (94086912, 7998, 12, json!({"effectId":1})),
+        (94087001, 94086901, 15, json!({})),
+        (94144750, 94144704, 15, json!({})),
+    ] {
+        let gift = json!({"id":source,"type":2,"objectId":id,"num":3,"lv":1,"limitCount":0});
+        let mut master = json!({"mstConstant":[{"name":"ITEM_ID_QP","value":1},{"name":"MAX_QP","value":100},{"name":"MAX_STONE","value":50}],
+            "mstGift":[gift],"mstItem":[{"id":id,"type":kind,"value":0,"eventGroupId":0,"eventId":0,"maxNum":0,"script":script}]});
+        let (paid, _, _) = apply(
+            &master,
+            &initial,
+            std::slice::from_ref(&gift),
+            1,
+            true,
+            false,
+        )?;
+        assert_eq!(paid["userItem"][0]["num"], 3);
+        master["mstGift"][0]["id"] = json!(7);
+        assert!(
+            apply(
+                &master,
+                &initial,
+                &[master["mstGift"][0].clone()],
+                1,
+                true,
+                false
+            )
+            .is_err()
+        );
+    }
     Ok(())
 }

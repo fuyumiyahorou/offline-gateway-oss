@@ -307,6 +307,9 @@ fn progress_clear(
         },
     )?;
     let mut display = Vec::new();
+    for gift in detail["extra_rewards"].as_array().into_iter().flatten() {
+        display.push(json!({"type":gift["type"],"objectId":gift["objectId"],"num":gift["num"],"isNew":false,"isGetEffect":false,"userSvtId":0,"limitCount":gift["limitCount"],"isSkipSvtDetail":false,"overwriteTitleSprite":null}));
+    }
     // Interlude rights are already credited by issue. Only project their native icons.
     for right in detail["main_interlude"]["rights"]
         .as_array()
