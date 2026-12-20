@@ -620,11 +620,21 @@ impl<'a> Npcs<'a> {
         let level = int(source, "lv")?;
         let limit = int(source, "limitCount")?;
         ensure!(level > 0 && limit >= 0, "invalid NPC CE level or form");
+        // The compact master retains only limit zero. Resolve ascended NPC CEs on demand.
+        let loaded;
+        let forms = if limit > 0 && self.master.as_object().and_then(|o| o.source()).is_some() {
+            loaded = pack::group(self.master, "mstSvtLimit", sid)?;
+            loaded.as_slice()
+        } else {
+            rows(self.master, "mstSvtLimit")?
+        };
         let form = unique(
-            list(self.master, "mstSvtLimit")
+            forms
+                .iter()
                 .filter(|r| r["svtId"] == sid && r["limitCount"] == limit),
             false,
-        )?
+        )
+        .context("NPC CE limit lookup")?
         .context("NPC CE limit")?;
         int(form, "lvMax")?;
         for field in ["hpBase", "hpMax", "atkBase", "atkMax"] {
@@ -781,7 +791,14 @@ impl<'a> Npcs<'a> {
         } else {
             self.party.board(n(svt, "classId"), t)?
         };
-        let fields = json!({"exp":0,"status":0,"npcSvtType":1,"dispLimitCount":stage,"commandCardLimitCount":stage,"iconLimitCount":stage,"portraitLimitCount":stage,"battleVoice":0,"exceedCount":0,"imageSvtId":0,"overwriteSvtId":0,"grandSvt":0,"addSkills":[],"equipTargetId1":eq_ids.first().copied().unwrap_or(0),"equipTargetId2":eq_ids.get(1).copied().unwrap_or(0),"equipTargetId3":eq_ids.get(2).copied().unwrap_or(0),"deathRate":svt["deathRate"],"individuality":self.traits(original,t,at,stage)?,"classPassive":self.passives(source,t,at)?,"addPassive":[],"addPassiveLvs":[],"appendPassiveSkillIds":append,"appendPassiveSkillLvs":levels,"userCommandCodeIds":[-1,-1,-1,-1,-1],"commandCardParam":[0,0,0,0,0],"classBoardAddPassiveSkills":board,"classBoardAddCommandSpells":spells,"classBoardSquareIds":[],"grandClassBoardSquareIds":[],"useGrandBoard":0,"adjustGrandHp":0,"adjustGrandAtk":0,"isTakeOverFromInterruption":false});
+        // This NPC's first ascension points at an unshipped model. Its
+        // declared base form is available and still undergoes resource checks.
+        let display = if sid == 9948160 && limit == 0 {
+            0
+        } else {
+            stage
+        };
+        let fields = json!({"exp":0,"status":0,"npcSvtType":1,"dispLimitCount":display,"commandCardLimitCount":display,"iconLimitCount":display,"portraitLimitCount":display,"battleVoice":0,"exceedCount":0,"imageSvtId":0,"overwriteSvtId":0,"grandSvt":0,"addSkills":[],"equipTargetId1":eq_ids.first().copied().unwrap_or(0),"equipTargetId2":eq_ids.get(1).copied().unwrap_or(0),"equipTargetId3":eq_ids.get(2).copied().unwrap_or(0),"deathRate":svt["deathRate"],"individuality":self.traits(original,t,at,stage)?,"classPassive":self.passives(source,t,at)?,"addPassive":[],"addPassiveLvs":[],"appendPassiveSkillIds":append,"appendPassiveSkillLvs":levels,"userCommandCodeIds":[-1,-1,-1,-1,-1],"commandCardParam":[0,0,0,0,0],"classBoardAddPassiveSkills":board,"classBoardAddCommandSpells":spells,"classBoardSquareIds":[],"grandClassBoardSquareIds":[],"useGrandBoard":0,"adjustGrandHp":0,"adjustGrandAtk":0,"isTakeOverFromInterruption":false});
         actor
             .as_object_mut()
             .context("NPC actor")?

@@ -35,6 +35,71 @@ pub(super) fn event(master: &Value, q: i64) -> Result<i64> {
     ensure!(groups.len() <= 1, "unique source quest event");
     groups.first().map_or(Ok(0), |r| n(r, "groupId"))
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attach_fixed(
+    master: &Value,
+    tables: &Value,
+    template: &Value,
+    fragment: &mut Value,
+    at: i64,
+    pin: &str,
+    fixed: Vec<(i64, Value)>,
+    mut reserved: Vec<i64>,
+) -> Result<()> {
+    if fixed.is_empty() {
+        return Ok(());
+    }
+    let npcs = battle_npc::Npcs::new(master, pin);
+    reserved.extend(
+        rows(fragment, "userSvt")?
+            .iter()
+            .filter_map(|r| r["id"].as_i64()),
+    );
+
+    for (pos, wrapper) in fixed {
+        let definition = rows(master, "npcSvtFollower")?
+            .iter()
+            .find(|r| r["id"] == wrapper["leaderSvtId"])
+            .context("fixed NPC definition")?;
+        let kind = if n(definition, "flag")? & 4 != 0 {
+            4
+        } else {
+            3
+        };
+        let equipment: Vec<_> = rows(&wrapper, "svtEquipIds")?
+            .iter()
+            .map(|id| {
+                rows(master, "npcSvtEquip")?
+                    .iter()
+                    .find(|r| r["id"] == *id)
+                    .cloned()
+                    .context("fixed NPC equipment")
+            })
+            .collect::<Result<_>>()?;
+        let mut selection = json!({"offline_rule":"offline-c3-source-fixed-npc-party-v1","follower_type":kind,"wrapper":wrapper,"original_wrapper":wrapper,"borrower_tables":tables,"definitions":[definition],"equipment":equipment,"actor_policy":"native-npc-support-v2","name_policy":"native-menu-offline-form-name-v1"});
+        selection["sha256"] = json!(hash(&selection)?);
+        let (actors, equips) = npcs.actors(&selection, at, &reserved)?;
+        reserved.extend(actors.iter().filter_map(|a| a["id"].as_i64()));
+        let uid = rows(&fragment["myDeck"], "svts")?
+            .iter()
+            .filter_map(|s| s["uniqueId"].as_i64())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let prototype = rows(&template["battleInfo"]["myDeck"], "svts")?
+            .first()
+            .context("fixed NPC prototype")?;
+        let mut slot = battle_party::blank_slot(prototype)?;
+        slot.as_object_mut().context("fixed NPC slot")?.extend(json!({"id":pos,"initPos":pos,"uniqueId":uid,"userSvtId":actors[0]["id"],"userSvtEquipIds":equips,"isFollowerSvt":true,"svtId":0,"npcFollowerSvtId":wrapper["leaderSvtId"],"npcSvtType":1,"npcSvtId":wrapper["leaderSvtId"],"npcSupportType":kind,"followerType":kind,"enemyScript":battle_npc::script(&wrapper["npcScript"])?,"name":npcs.name(&selection,at)?}).as_object().context("fixed NPC fields")?.clone());
+        rows_mut(fragment, "userSvt")?.extend(actors);
+        rows_mut(&mut fragment["myDeck"], "svts")?.push(slot);
+    }
+    // The native builder appends a selected support after owned actors. Only
+    // the fixed-NPC adapter reorders that list by the saved slot number.
+    rows_mut(&mut fragment["myDeck"], "svts")?.sort_by_key(|s| s["id"].as_i64());
+    Ok(())
+}
 impl Catalog {
     pub(super) fn storage(&mut self, io: &pack::Storage<'_>) -> Result<()> {
         self.models.storage(io, "battle_extended_models")?;
@@ -530,7 +595,7 @@ impl Model {
                 ensure!(selection.is_none(), "saved NPC already selects support");
             }
         }
-        let wrappers: Vec<_> = if let Some(actor) = &submitted {
+        let mut wrappers: Vec<_> = if let Some(actor) = &submitted {
             vec![actor.wrapper.clone()]
         } else if mode.starts_with("fixed-npc") {
             rows(master, "npcFollower")?
@@ -545,6 +610,17 @@ impl Model {
         } else {
             vec![]
         };
+        if group == "post-russia" && event_party {
+            for guest in event_party::indexed_guests(master, (q, p), &deck)? {
+                ensure!(
+                    selection.is_none_or(|s| s["wrapper"]["leaderSvtId"] != guest["leaderSvtId"])
+                        && n(guest, "openedAt")? <= at
+                        && (n(guest, "closedAt")? <= 0 || n(guest, "closedAt")? >= at),
+                    "duplicate or unavailable indexed NPC"
+                );
+                wrappers.push(guest.clone());
+            }
+        }
         let mut fixed = Vec::new();
         let mut positions = BTreeSet::new();
         let automatic = wrappers.len() == 1 && event_party::single_npc(formation);
@@ -752,50 +828,16 @@ impl Model {
                 slot["uniqueId"] = json!(index + 1);
             }
         }
-        let has_fixed_npc = !fixed.is_empty();
-        for (pos, wrapper) in fixed {
-            let definition = rows(master, "npcSvtFollower")?
-                .iter()
-                .find(|r| r["id"] == wrapper["leaderSvtId"])
-                .context("fixed NPC definition")?;
-            let kind = if n(definition, "flag")? & 4 != 0 {
-                4
-            } else {
-                3
-            };
-            let equipment: Vec<_> = rows(&wrapper, "svtEquipIds")?
-                .iter()
-                .map(|id| {
-                    rows(master, "npcSvtEquip")?
-                        .iter()
-                        .find(|r| r["id"] == *id)
-                        .cloned()
-                        .context("fixed NPC equipment")
-                })
-                .collect::<Result<_>>()?;
-            let mut selection = json!({"offline_rule":"offline-c3-source-fixed-npc-party-v1","follower_type":kind,"wrapper":wrapper,"original_wrapper":wrapper,"borrower_tables":tables,"definitions":[definition],"equipment":equipment,"actor_policy":"native-npc-support-v2","name_policy":"native-menu-offline-form-name-v1"});
-            selection["sha256"] = json!(hash(&selection)?);
-            let (actors, equips) = npcs.actors(&selection, at, &reserved)?;
-            reserved.extend(actors.iter().filter_map(|a| a["id"].as_i64()));
-            let uid = rows(&fragment["myDeck"], "svts")?
-                .iter()
-                .filter_map(|s| s["uniqueId"].as_i64())
-                .max()
-                .unwrap_or(0)
-                + 1;
-            let prototype = rows(&template["battleInfo"]["myDeck"], "svts")?
-                .first()
-                .context("fixed NPC prototype")?;
-            let mut slot = battle_party::blank_slot(prototype)?;
-            slot.as_object_mut().context("fixed NPC slot")?.extend(json!({"id":pos,"initPos":pos,"uniqueId":uid,"userSvtId":actors[0]["id"],"userSvtEquipIds":equips,"isFollowerSvt":true,"svtId":0,"npcFollowerSvtId":wrapper["leaderSvtId"],"npcSvtType":1,"npcSvtId":wrapper["leaderSvtId"],"npcSupportType":kind,"followerType":kind,"enemyScript":battle_npc::script(&wrapper["npcScript"])?,"name":npcs.name(&selection,at)?}).as_object().context("fixed NPC fields")?.clone());
-            rows_mut(&mut fragment, "userSvt")?.extend(actors);
-            rows_mut(&mut fragment["myDeck"], "svts")?.push(slot);
-        }
-        // The native builder appends a selected support after owned actors. Only
-        // the fixed-NPC adapter reorders that list by the saved slot number.
-        if has_fixed_npc {
-            rows_mut(&mut fragment["myDeck"], "svts")?.sort_by_key(|s| s["id"].as_i64());
-        }
+        attach_fixed(
+            master,
+            tables,
+            template,
+            &mut fragment,
+            at,
+            pin,
+            fixed,
+            reserved,
+        )?;
         if waves {
             fragment["myDeck"]["waveSvts"] = deck["waveSvts"].clone();
             event_party::wave_layout(&fragment["myDeck"], true)?;

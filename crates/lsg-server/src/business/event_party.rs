@@ -1,5 +1,6 @@
 //! Native event-deck decoder and owned chapter save proposal.
 use super::*;
+pub(super) mod history;
 pub const ROUTES: &[&str] = &["/eventDeck/setup"];
 pub(super) struct Request {
     pub key: (i64, i64),
@@ -556,7 +557,9 @@ pub(super) fn save_post(
         ensure!(
             (quest["type"] == 1
                 || quest["type"] == 2
-                || quest["type"] == 5 && quest["afterClear"] == 1)
+                || quest["type"] == 5
+                    && (quest["afterClear"] == 1
+                        || (quest["afterClear"] == 3 && historical::family(master, q).is_some())))
                 && (integer(&model.core.ap, "effective_AP_flag")? & (1 << 24) != 0
                     || script["useEventDeckNo"].as_i64().is_some_and(|v| v != 0)),
             "post-Russia party target is not a personal event deck"
@@ -615,6 +618,7 @@ pub(super) fn save_post(
                 && r["questPhase"] == p
                 && r["flag"].as_i64().is_some_and(|v| v & 4 != 0)
         })
+        .chain(indexed_guests(master, request.key, &request.deck)?)
         .chain(submitted.iter().map(|v| &v.wrapper))
         .collect();
     let automatic = wrappers.len() == 1 && single_npc(&model.source["formation"]);
@@ -676,6 +680,33 @@ pub(super) fn single_npc(formation: &Value) -> bool {
         matches!(defs.as_slice(), [d] if d["type"] == 10 && d["rangeType"] == 1
             && d["targetVals"] == json!([1]) && d["targetVals2"] == json!([]))
     })
+}
+
+// A historical chapter may bind a selectable NPC to a scripted slot
+// without marking it mandatory. Only accept an explicit matching submission.
+pub(super) fn indexed_guests<'a>(
+    master: &'a Value,
+    (q, p): (i64, i64),
+    deck: &Value,
+) -> Result<Vec<&'a Value>> {
+    let mut guests = Vec::new();
+    if historical::family(master, q).is_none() {
+        return Ok(guests);
+    }
+    for w in rows(master, "npcFollower")?
+        .iter()
+        .filter(|w| w["questId"] == q && w["questPhase"] == p && w["flag"] == 0)
+    {
+        if let Some(pos) = battle_npc::script(&w["npcScript"])?["eventDeckIndex"].as_i64()
+            && (1..=6).contains(&pos)
+            && rows(deck, "svts")?
+                .iter()
+                .any(|s| s["id"] == pos && s["npcFollowerSvtId"] == w["leaderSvtId"])
+        {
+            guests.push(w);
+        }
+    }
+    Ok(guests)
 }
 
 pub(super) fn fixed_position(wrapper: &Value, deck: &Value, automatic: bool) -> Result<i64> {

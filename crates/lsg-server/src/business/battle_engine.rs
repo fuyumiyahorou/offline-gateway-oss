@@ -2653,6 +2653,14 @@ impl Engine {
                 && rows(tables, "battle")?.is_empty(),
             "chapter formation requires idle completed teaching"
         );
+        if self
+            .runtime
+            .extended(request.key.0, request.key.1, 0)
+            .is_none()
+            && historical::family(master, request.key.0).is_some()
+        {
+            return event_party::history::save(master, tables, &request, at);
+        }
         let model = if let Some(extended) = self.runtime.extended(request.key.0, request.key.1, 0) {
             if matches!(extended.group()?, "post-russia" | "servant") {
                 let (q, p) = request.key;
@@ -3434,6 +3442,11 @@ impl Engine {
                 "unsupported native consumable or restart"
             );
         }
+        let history = if kind == "history" {
+            event_party::history::load(master, tables, (q, p), at)?
+        } else {
+            None
+        };
         let event = self.servant_event(master, tables, q, p, variant)?;
         if let Some(selected) = selection {
             battle_support::validate_request(selected, fields)?;
@@ -3454,7 +3467,10 @@ impl Engine {
                 "followerSupportDeckId",
             ] {
                 ensure!(
-                    number(fields, name)? == 0,
+                    number(fields, name)? == 0
+                        || (name == "followerType"
+                            && number(fields, name)? == -1
+                            && history.as_ref().is_some_and(|h| h.has_npcs())),
                     "frozen support selection required"
                 );
             }
@@ -3473,6 +3489,9 @@ impl Engine {
                 .contains(&json!(number(fields, "activeDeckId")?))
                 && ([json!(0), deck["deckInfo"]["userEquipId"].clone()]
                     .contains(&json!(number(fields, "userEquipId")?))
+                    || history
+                        .as_ref()
+                        .is_some_and(|h| h.deck["userEquipId"] == fields["userEquipId"])
                     || event.as_ref().is_some_and(|(saved, _)| saved["userEquipId"]
                         == fields["userEquipId"]
                         && tables["userEquip"].as_array().is_some_and(|rs| rs
@@ -3505,6 +3524,8 @@ impl Engine {
                 at,
                 &entry["definition"],
             )?
+        } else if let Some(h) = history {
+            h.build(master, tables, template, at, selection, &self.pin)?
         } else {
             party.native_with_deck(template, tables, at, selection, chapter_deck)?
         };
@@ -3678,7 +3699,11 @@ impl Engine {
                         (kind == "history")
                             .then(|| match entry["quest"]["recommendLv"].as_str()? {
                                 "EX" => Some(100),
-                                v => v.trim_end_matches('+').parse().ok(),
+                                v => v
+                                    .trim_end_matches(['+', '★'])
+                                    .parse()
+                                    .ok()
+                                    .filter(|v: &i64| *v >= 0),
                             })
                             .flatten()
                     })

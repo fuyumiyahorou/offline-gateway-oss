@@ -148,8 +148,13 @@ pub fn read(
     let detail = list(master, "mstQuestPhaseDetail")
         .find(|r| r["questId"] == source && r["phase"] == phase)
         .unwrap_or(q);
-    let allowed =
-        !p["isNpcOnly"].as_bool().unwrap_or(false) && n(detail, "flag") & 0x400000000000000 == 0;
+    let allowed = historical::ordinary_support(
+        master,
+        source,
+        phase,
+        p["isNpcOnly"].as_bool().unwrap_or(false),
+        n(detail, "flag"),
+    );
     let recommended = path == "/follower/recommendSupportList";
     let mapped = list(master, "mstRecommendSupportQuest")
         .find(|r| r["questId"] == quest && r["questPhase"] == phase && n(r, "baseQuestId") > 0);

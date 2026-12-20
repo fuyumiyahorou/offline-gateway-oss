@@ -41,6 +41,30 @@ pub(super) fn family(master: &Value, q: i64) -> Option<&Value> {
     })
 }
 
+// The archive's client projection clears NPC-only on retired decks and
+// early events. Use the same rule for the menu and submitted player support.
+pub(super) fn ordinary_support(master: &Value, q: i64, p: i64, npc_only: bool, flag: i64) -> bool {
+    if !npc_only && flag & (1 << 58) == 0 {
+        return true;
+    }
+    family(master, q).is_some_and(|f| {
+        let retired = matches!(f["tier"].as_str(), Some("T3" | "T4"));
+        (retired
+            || (flag & (1 << 58) == 0
+                && f["year"]
+                    .as_i64()
+                    .is_some_and(|y| (2015..=2018).contains(&y))))
+            && f["quests"].as_array().is_some_and(|quests| {
+                quests.iter().any(|r| {
+                    r["id"] == q
+                        && r["combat"]
+                            .as_array()
+                            .is_some_and(|a| a.contains(&json!(p)))
+                })
+            })
+    })
+}
+
 pub(super) fn admit(master: &Value, tables: &Value, q: i64, p: i64) -> Result<()> {
     let f = family(master, q).context("unmounted history")?;
     let quest = rows(f, "quests")?

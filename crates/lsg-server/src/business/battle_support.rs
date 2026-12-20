@@ -182,8 +182,13 @@ pub(super) fn allowed(master: &Value, q: i64, p: i64, boosted: bool) -> Result<b
         quests.len() == 1 && phases.len() == 1 && details.len() <= 1,
         "ambiguous support phase permission"
     );
-    Ok(phases[0]["isNpcOnly"] == false
-        && n(details.first().copied().unwrap_or(quests[0]), "flag")? & 0x400000000000000 == 0)
+    Ok(historical::ordinary_support(
+        master,
+        q,
+        p,
+        phases[0]["isNpcOnly"] != false,
+        n(details.first().copied().unwrap_or(quests[0]), "flag")?,
+    ))
 }
 pub(super) fn select(
     master: &Value,
@@ -388,7 +393,7 @@ pub(super) fn cache(
     }
     let slot = rows(&battle["battleInfo"]["myDeck"], "svts")?
         .iter()
-        .find(|s| s["isFollowerSvt"] == true)
+        .find(|s| s["isFollowerSvt"] == true && s["npcSvtId"].as_i64().unwrap_or(0) == 0)
         .context("frozen support slot missing")?;
     let chosen = &selection["leader"];
     let mut matched = false;
@@ -594,10 +599,31 @@ pub(super) fn award(
     }
     let bonus = maximum.checked_add(additive).context("FP bonus overflow")?;
     let slots = rows(&battle["battleInfo"]["myDeck"], "svts")?;
+    // Fixed story guests may precede the chosen support after sorting by slot.
+    let selected = if matches!(kind, 3 | 4) {
+        master["npcFollower"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|w| {
+                w["questId"] == battle["questId"]
+                    && w["questPhase"] == battle["questPhase"]
+                    && w["id"] == battle["followerId"]
+            })
+            .and_then(|w| w["leaderSvtId"].as_i64())
+    } else {
+        None
+    };
     let support = slots
         .iter()
         .filter(|s| s["isFollowerSvt"] == true)
-        .min_by_key(|s| matches!(kind, 1 | 2) && s["npcSvtId"] != 0)
+        .min_by_key(|s| {
+            if matches!(kind, 1 | 2) {
+                s["npcSvtId"] != 0
+            } else {
+                selected.is_some_and(|id| s["npcFollowerSvtId"] != id)
+            }
+        })
         .context("FP frozen support")?;
     let actor = rows(&battle["battleInfo"], "userSvt")?
         .iter()
