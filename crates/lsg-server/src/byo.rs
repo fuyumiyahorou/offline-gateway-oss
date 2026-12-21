@@ -1,4 +1,5 @@
 //! Immutable, process-wide inputs shared by worker threads.
+mod discovery;
 use anyhow::{Context, Result, ensure};
 use lsg_config::{Codec, Config};
 use lsg_crypto_codec::{CodecKeyProvider, CodecKeys};
@@ -117,6 +118,10 @@ fn check_label_file_before_install() -> Result<()> {
 }
 
 pub fn install(config: &Config) -> Result<()> {
+    install_with_report(config, false)
+}
+
+pub fn install_with_report(config: &Config, report: bool) -> Result<()> {
     let mut windows: Vec<[i64; 3]> = match &config.byo.historical_windows {
         Some(path) if path.try_exists()? => serde_json::from_slice(&std::fs::read(path)?)?,
         _ => vec![],
@@ -126,7 +131,7 @@ pub fn install(config: &Config) -> Result<()> {
         windows.windows(2).all(|w| w[0][..2] != w[1][..2]),
         "duplicate window"
     );
-    let labels = load_labels(&config.byo)?;
+    let labels = discovery::resolve(config, load_labels(&config.byo)?, report)?;
     lsg_crypto_codec::install(&Inputs(&config.codec))?;
     if let Some(origin) = &config.byo.script_origin {
         SCRIPT
@@ -179,7 +184,7 @@ fn validate_tags(tags: &BTreeMap<String, String>, rule: &str, origin: Option<&st
     for &key in REQUIRED {
         let value = tags.get(key).map(String::as_str);
         if value.is_some_and(|v| v.trim().is_empty() || v.trim() != v)
-            || (external && value.is_none())
+            || (external && matches!(key, FIRST | discovery::FORMATION) && value.is_none())
         {
             errors.push(format!("missing or blank byo.labels[{key}]"));
         }
@@ -234,20 +239,20 @@ pub(crate) fn validate_models(teaching: Option<&serde_json::Value>) -> Result<()
 }
 
 #[test]
-fn external_policy_requires_complete_mapping() -> Result<()> {
+fn external_policy_requires_matching_support_and_formation() -> Result<()> {
     let mut tags = BTreeMap::new();
     validate_tags(&tags, FIRST, None)?;
     let err = validate_tags(&tags, "fixture-support", None)
         .unwrap_err()
         .to_string();
-    for &k in REQUIRED {
+    for k in [FIRST, discovery::FORMATION] {
         assert!(err.contains(k));
         tags.insert(k.into(), k.into());
     }
     assert!(validate_tags(&tags, "fixture-support", Some("https://example.invalid")).is_err());
     tags.insert(FIRST.into(), "fixture-support".into());
     validate_tags(&tags, "fixture-support", Some("https://example.invalid"))?;
-    for &key in REQUIRED {
+    for key in [FIRST, discovery::FORMATION] {
         let mut partial = tags.clone();
         partial.remove(key);
         assert!(

@@ -39,7 +39,6 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
-    lsg_server::byo::install(&config)?;
     let mobile =
         cfg!(target_os = "android") || std::env::args_os().nth(2).is_some_and(|v| v == "--mobile");
     if mobile {
@@ -61,6 +60,7 @@ async fn main() -> Result<()> {
             2
         },
     );
+    lsg_server::byo::install_with_report(&config, cmd.as_deref() == Some("--check-byo"))?;
     if cmd.as_deref() == Some("--check-byo") {
         lsg_server::business::pack::check_byo(&config)?;
         println!("OK BYO runtime profile and model labels");

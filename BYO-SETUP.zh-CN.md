@@ -410,10 +410,11 @@ Copy-Item .\dist\local-state-gateway-arm64-demo.apk "$kit\companion.apk"
 
 ## 首次助战报错时怎样检查数据包
 
-1. 先备份现有的 `input/labels.json`。打开 `config.toml`，在已有的 `[byo]` 小节里确认有 `labels = "input/labels.json"`。保留原来的道具名，不能直接拿示例覆盖。无需删除 `state` 或重建账号。
-2. 在新版网关程序所在文件夹打开 PowerShell，运行 `.\lsg-server.exe .\config.toml --check-byo`。这个检查适用于编译好的运行包，不打开存档，不占用端口。正常启动时也会检查。
-3. 如果提示缺少键，向数据包提供者索要该版本的完整对照表。把对应项合并进同一个 JSON 对象，使用 UTF-8 保存，再检查并重启网关。[示例文件](labels.example.json) 右边仅是中性占位值，旧数据包必须换成其实际值。手机需要同步伴侣实际加载的数据文件。
-4. 首次助战的值来自 `meta/battle → runtime → teaching_battles → models → npc_support → policy → offline_rule`，和编队计数键分开填写。剧情来源 `script_origin` 填原始剧本链接的来源地址，末尾不加斜杠。程序核对教程规则及可用的剧情来源和章节前缀。数据包里没有参照值的键只能检查是否填写和基本格式，仍需实际验证。
+1. 从 v0.1.9 起，关闭网关，备份配置和存档，换用新版程序。保留原来的数据和标签，不用另下兼容包，也不用清空存档。手机要更新实际运行网关的伴侣，电脑换程序不会自动更新手机。
+2. 在网关文件夹打开 PowerShell，运行 `.\lsg-server.exe .\config.toml --check-byo`。检查不打开存档或监听端口。先看最后是否显示 OK。四项数字分别表示用户填写（user）、自动推导（inferred）、默认或继承（default）、缺失或冲突（missing）。有默认项可以正常启动。
+3. 原来的 15 项或 60 项文件都可以保留。设置了 `labels` 就要有对应的 UTF-8 文件，最简内容是 `{}`。没有自定义内容时也可以同时省略 `labels` 和 `labels_sha256`。不要拿[示例文件](labels.example.json)覆盖原文件。
+4. 程序先用你填写的值，再从运行库和初始化模板读取。道具和材料卡按编号取名，助战、编队、成长、章节和掉落规则按数据结构识别。缺少界面文字会用中性默认值或继承已有翻译。程序不会改写文件。
+5. 模板可能没有唯一的引继状态字段或工房记录标识。只有需要精确匹配时，才向数据提供者确认 `serviceError` 或 `offline-local-workshop-v1` 的值。若检查失败，核对报错的键和运行库版本。首次助战规则要与 `meta/battle → runtime → teaching_battles → models → npc_support → policy → offline_rule` 一致。保留原来的 `script_origin`，末尾不加斜杠。改好后重新检查并启动。
 
 ### 如何检查文件有没有换错（可选）
 
@@ -424,9 +425,7 @@ Copy-Item .\dist\local-state-gateway-arm64-demo.apk "$kit\companion.apk"
 3. 确认一致后，在 `config.toml` 已有的 `[byo]` 下、`labels` 那一行的下面写入 `labels_sha256 = "这里填提供者给出的64位校验值"`。替换引号里的说明文字，保留英文双引号。
 4. 重新运行 `.\lsg-server.exe .\config.toml --check-byo`。启动网关时也会核对整个文件。出现 `labels_sha256 mismatch` 时，先恢复匹配的文件。空格、换行或道具名变动也会改变校验值。升级数据包后，请一起核对新文件和新校验值。
 
-#### 必需映射键
-
-使用旧版教程策略的运行包需提供下面这些键。
+#### 可按需指定的规则和字段名
 
 - `Expiry marker`
 - `c-chapter_scale-user-confirmed-capability-v1`
@@ -447,14 +446,5 @@ Copy-Item .\dist\local-state-gateway-arm64-demo.apk "$kit\companion.apk"
 其他语言和测试数据键
 
 `Boss alternate`, `Boss localized`, `Challenge alternate`, `Login bonus alternate`, `Series alternate`, `Total alternate`, `Temporary actor field`, `No active battle alternate`, `No battle to resume. alternate`, `Catalog changed alternate`, `Return to the title to refresh. alternate`, `Story reward alternate`, `Item <id>`.
-
-### 拿到配套的 60 项标签包后怎么更新
-
-这份配套文件有 60 项，包含道具名和界面文字。其他数据包的条目数量可能不同。请保留自己原来的存档目录，按下面的步骤操作。
-
-1. 关闭网关，备份原来的 `config.toml` 和 `input/labels.json`。核对同一批次的文件校验值。
-2. 确认使用配套数据包后，把候选包的 `labels.json` 复制到 `input` 目录。不要拿仓库里的示例文件覆盖它，也不要用编辑器重新保存。
-3. 打开 `labels.json.sha256`，只复制开头的 64 位校验值。按上文在原有的 `[byo]` 中填写 `labels_sha256`。如果曾自行合并标签，需要另外复核实际文件和校验值。
-4. 在网关目录运行 `.\lsg-server.exe .\config.toml --check-byo`。检查通过后再正常启动。如果报错，先检查是否混用了不同批次的程序和文件。
 
 本次兼容修复按关卡资料核对七场个人战与一场变身战的掉落，变身前后重复出现的记录只按实际位置计算。另有四场限时讨伐改为通关对应前置关卡后个人可打一次，不需要联机或重置存档。原来排除的共享重复战仍然关闭。

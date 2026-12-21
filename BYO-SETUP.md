@@ -161,9 +161,11 @@ For kit builders, add `-AssetManifest path\to\asset-sync.tsv` to the Android bui
 
 Run `lsg-server config.toml --check-byo` for a compiled business pack. It reads the pack metadata before opening any save or listener. The same binding checks run on startup. This command does not replace `--check` or gameplay tests.
 
-Set `labels = "input/labels.json"` in the existing `[byo]` section. Use a flat UTF-8 JSON string dictionary. Merge entries with existing item names. Restart after changes. The keys in [labels.example.json](labels.example.json) are neutral examples. The sample values are only valid for data using those exact neutral identifiers.
+From v0.1.9, keep your old labels, configuration and saves. No separate compatibility download is needed for supported packs. A configured file must exist and contain a flat UTF-8 JSON string dictionary. An empty object `{}` works too. With no overrides you can omit both `labels` and `labels_sha256`. Never copy [example values](labels.example.json) over working data.
 
-For a pack with a renamed tutorial policy supply the complete list below. Match values exactly, including case and prefix punctuation. Obtain them from the pack producer or the original model metadata. Use the rule in `meta/battle → runtime → teaching_battles → models → npc_support → policy → offline_rule` for the first support. Its formation counter is a separate key. Use the original chapter field and version, source mechanism prefix, reward and crafting tags, expiry delimiter and account-link error field. Also set `byo.script_origin` to the original script URL origin without a trailing slash. Checking compares the tutorial rule, example script origin and chapter prefix when available. For keys absent from pack metadata it can check presence and syntax only.
+The gateway uses explicit labels first, then reads the selected runtime database and bootstrap template, then uses neutral display text or inherited translations. It looks up items and reward cards by ID and derives support, formation, growth, chapter and drop identifiers from structured metadata. Keep `byo.script_origin` aligned with the original script origin, without a trailing slash. No file is rewritten.
+
+Read the counts for user, inferred, default and missing. A default is allowed. Some templates lack a unique transfer-screen flag or workshop audit tag. Supply `serviceError` or `offline-local-workshop-v1` only if your client or audit requires an exact alias. A missing or conflicting required binding stops startup. Compare the first support override to `meta/battle → runtime → teaching_battles → models → npc_support → policy → offline_rule`, check the data version and restart after corrections.
 
 ### Verify a known-good labels file
 
@@ -173,7 +175,7 @@ To inspect your local copy in PowerShell, run `(Get-FileHash -LiteralPath .\inpu
 
 Both startup and `--check-byo` compare the exact file bytes before loading the dictionary. Even formatting changes affect the digest. On mismatch, restore the matching file or obtain the updated file and digest together. Without this optional setting, existing packs keep their metadata checks.
 
-#### Required mapping keys
+#### Optional overrides for model and client identifiers
 
 - `Expiry marker`
 - `c-chapter_scale-user-confirmed-capability-v1`
@@ -194,13 +196,5 @@ Optional localized text keys
 Additional locale and fixture keys
 
 `Boss alternate`, `Boss localized`, `Challenge alternate`, `Login bonus alternate`, `Series alternate`, `Total alternate`, `Temporary actor field`, `No active battle alternate`, `No battle to resume. alternate`, `Catalog changed alternate`, `Return to the title to refresh. alternate`, `Story reward alternate`, `Item <id>`.
-
-### Updating a local pack with 60 labels
-
-Keep the server binary, labels and digest from the same reviewed build. The reference bundle has 60 entries including item and display labels. Other packs can have a different number. The sample dictionary in this repository is incomplete for external packs.
-
-1. Stop the gateway and back up the existing configuration and labels. Leave the save directory in place.
-2. Verify the supplied checksums. Copy the matching `labels.json` to `input/labels.json`. Copy only the 64 hexadecimal characters from `labels.json.sha256` into `labels_sha256` under the existing `[byo]` section. Avoid re-saving the JSON in an editor.
-3. Run `.\lsg-server.exe .\config.toml --check-byo` before starting the server. If you maintain custom labels, review them separately and supply the digest for your actual file. Do not use the reference digest after merging custom content.
 
 This update uses the existing encounter catalog for seven personal battles and one transformation battle. It reconciles the aggregate item counts against the native enemy roles, without counting alternate forms twice. A separate group of four archived raids is restricted to one clear per account after the corresponding prerequisite. Shared repeat encounters stay closed. No save reset is required.
