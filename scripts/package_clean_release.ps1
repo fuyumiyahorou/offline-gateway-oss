@@ -179,7 +179,7 @@ import zipfile
 ROOT = Path.cwd()
 SAMPLE = "config.example.toml"
 BINARY = "lsg-server.exe" if os.name == "nt" else "lsg-server"
-DOCUMENTS = [SAMPLE, "LICENSE", "COMPATIBILITY-AND-NON-AFFILIATION.md",
+DOCUMENTS = [SAMPLE, "labels.example.json", "LICENSE", "COMPATIBILITY-AND-NON-AFFILIATION.md",
              "BYO-SETUP.md", "BYO-SETUP.zh-CN.md", "scripts/replay_banners.py",
              "android/Sync-Assets.ps1", "android/Sync-Assets.cmd"]
 MANIFEST = "RELEASE-MANIFEST.json"
