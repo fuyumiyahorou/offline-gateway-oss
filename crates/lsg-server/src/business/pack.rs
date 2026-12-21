@@ -12,6 +12,67 @@ pub(super) fn phone_master(root: &Path) -> Result<Value> {
     )?;
     read(&Arc::new(Mutex::new(db)), "meta", &"core")
 }
+/// Read only pack metadata. Never open a slot, bind a port or create state.
+pub fn check_byo(config: &Config) -> Result<()> {
+    let dir = config
+        .business
+        .runtime_pack
+        .as_ref()
+        .context("--check-byo requires business.runtime_pack")?;
+    let db = Arc::new(Mutex::new(Connection::open_with_flags(
+        dir.join("runtime_master.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?));
+    let h: Header = read(&db, "meta", &"header")?;
+    ensure!(
+        h.format == 3 && h.lang == config.language.profile && h.mode == config.business.economy,
+        "runtime profile mismatch"
+    );
+    let battle: Option<battle_engine::Engine> = read(&db, "meta", &"battle")?;
+    if let Some(e) = battle {
+        e.check_byo()?;
+        check_pack_bindings(&db)?;
+    }
+    Ok(())
+}
+
+fn check_pack_bindings(db: &Shared) -> Result<()> {
+    let get = |kind: &str, key: (&str, i64, i64, i64)| -> Result<Option<Value>> {
+        let payload: Option<Vec<u8>> = db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("pack unavailable"))?
+            .query_row(
+                "SELECT payload FROM records WHERE kind=? AND id=?",
+                (kind, rmp_serde::to_vec(&key)?),
+                |r| r.get(0),
+            )
+            .optional()?;
+        payload
+            .map(|bytes| rmp_serde::from_slice(&bytes).map_err(Into::into))
+            .transpose()
+    };
+    if let Some(entry) = get("battle_catalog_entries", ("pre-russia", 1000003, 1, 0))? {
+        for script in entry["nice"]["scripts"].as_array().into_iter().flatten() {
+            ensure!(
+                script["script"]
+                    .as_str()
+                    .and_then(|s| s.split_once("/JP/Script/"))
+                    .is_some_and(|(origin, _)| origin == crate::byo::script_origin()),
+                "byo.script_origin differs from tutorial narrative metadata"
+            );
+        }
+    }
+    if let Some(entry) = get("battle_extended_models", ("pre-russia", 2000411, 1, 0))? {
+        let key = "offline-main-chapter_scale-source-";
+        ensure!(
+            entry["source"]["mechanism"]
+                .as_str()
+                .is_some_and(|v| v.starts_with(crate::byo::display(key))),
+            "byo.labels[{key}] differs from chapter source mechanism"
+        );
+    }
+    Ok(())
+}
 type Shared = Arc<Mutex<Connection>>;
 pub(super) enum Storage<'a> {
     Write(&'a Connection),
@@ -455,6 +516,7 @@ impl Pack {
         let mut battle: Option<battle_engine::Engine> = read(&db, "meta", &"battle")?;
         if let Some(e) = &mut battle {
             e.storage(&Storage::Read(&db))?;
+            check_pack_bindings(&db)?;
             e.apply_admission(config.business.economy == "offline_boosted");
         }
         let story = None;
@@ -471,7 +533,7 @@ impl Pack {
             config: config.clone(),
             slots,
             master_sha256: h.master,
-            master: Arc::new(read(&db, "meta", &"core")?),
+            master: Arc::new(release_core(&db)?),
             panel_quests: h.panel,
             missions: read(&db, "meta", &"missions")?,
             battle_names: read(&db, "meta", &"names")?,
@@ -579,6 +641,29 @@ pub(super) fn group(source: &Value, table: &str, id: i64) -> Result<Vec<Value>> 
         .filter(|r| r["id"] == id)
         .cloned()
         .collect())
+}
+// Older compact packs omit the name even for shared placeholders.
+// The release gate must distinguish an actual empty name from absent data.
+fn release_core(db: &Shared) -> Result<Value> {
+    let mut core: Value = read(db, "meta", &"core")?;
+    if let Some(quests) = core["mstQuest"].as_array_mut() {
+        for row in quests.iter_mut().filter(|r| {
+            matches!(r["id"].as_i64(), Some(94071191 | 94071192 | 94071194))
+                && r.get("name").is_none()
+        }) {
+            let id = row["id"].as_i64().context("placeholder id")?;
+            let full: Vec<Value> = read(db, "mstQuest", &id)?;
+            ensure!(
+                full.len() == 1
+                    && full[0]["id"] == id
+                    && full[0]["type"] == row["type"]
+                    && full[0]["afterClear"] == row["afterClear"],
+                "unbound shared placeholder"
+            );
+            row["name"] = full[0]["name"].clone();
+        }
+    }
+    Ok(core)
 }
 // The mobile core only retains main and equipment quests. A chapter Free
 // quest can require another Free quest (e.g. Intro 93000007 -> 93000009).
@@ -757,6 +842,20 @@ impl Gateway {
         } else {
             t["battle"][0]["questId"].as_i64().context("active quest")?
         };
+        // These releases observe other quests' phases, group membership,
+        // and opening rights. A single-quest slice cannot prove them.
+        let phase = if path == "/battle/setup" {
+            number(&f, "questPhase")?
+        } else {
+            t["battle"][0]["questPhase"]
+                .as_i64()
+                .context("active phase")?
+        };
+        if let Some(engine) = &self.battle_engine
+            && engine.needs_release_tables(quest, phase)?
+        {
+            return Ok(json!({"_canonical":true}));
+        }
         // The menu resolves replay aliases against the original master.
         // Use the same lazy, complete tables for setup and settlement:
         // a single-quest slice omits related chapter skills and release rules.
@@ -812,14 +911,25 @@ impl Gateway {
         let deck = training::list(t, "userDeck")
             .find(|r| r["id"] == t["userGame"][0]["activeDeckId"])
             .context("deck")?;
+        // A source-selected event team may have no members in common with
+        // the active party. Resolve its actors before loading skills and NPs.
+        let history = p.history.as_ref().is_some_and(|families| {
+            families.as_array().is_some_and(|fs| {
+                fs.iter()
+                    .any(|f| training::list(f, "quests").any(|q| q["id"] == quest))
+            })
+        });
+        let deck_numbers: BTreeSet<_> = training::list(&map, "mstQuestPhase")
+            .flat_map(|r| ["useEventDeckNo", "initEventDeckNo"].map(|k| r["script"][k].as_i64()))
+            .flatten()
+            .filter(|no| *no > 0)
+            .collect();
         let event_decks = training::list(t, "userEventDeck").filter(|row| {
-            p.history.as_ref().is_some_and(|families| {
-                families.as_array().is_some_and(|fs| {
-                    fs.iter()
-                        .any(|f| training::list(f, "quests").any(|q| q["id"] == quest))
-                })
-            }) && row["userId"] == uid
-                && row["eventId"] == 0
+            row["userId"] == uid
+                && ((history && row["eventId"] == 0)
+                    || row["deckNo"]
+                        .as_i64()
+                        .is_some_and(|no| deck_numbers.contains(&no)))
         });
         let ids: BTreeSet<_> = std::iter::once(deck)
             .chain(event_decks)
@@ -856,6 +966,13 @@ impl Gateway {
             .chain([1]);
         map["npcSvtFollower"] = p.group("npcSvtFollower", followers)?;
         actors.extend(training::list(&map, "npcSvtFollower").filter_map(|r| r["svtId"].as_i64()));
+        // Strengthening rewards bind to the prerequisite servant, who need
+        // not be on the active team. Include that servant's skill/NP rows.
+        actors.extend(
+            training::list(&map, "mstQuestRelease")
+                .filter(|r| matches!(r["type"].as_i64(), Some(7..=9)))
+                .filter_map(|r| r["targetId"].as_i64()),
+        );
         for name in [
             "mstSvtSkill",
             "mstSvtSkillAdd",

@@ -156,3 +156,51 @@ Use a trusted kit for the installed package and signing key. The generic host ba
 The script updates the APK in place if needed, exports the state tree to `$HOME\LocalGatewayBackups`, verifies every SHA-256 digest, pushes only pending assets and checks state again. Keep backups private. Repeating the operation still backs up state. Do not uninstall, clear data or change profiles. On an unexpected baseline, obtain the matching kit. Files are replaced individually, so after interruption leave the service stopped and rerun the same kit before starting it.
 
 For kit builders, add `-AssetManifest path\to\asset-sync.tsv` to the Android build command, increment VersionCode and reuse the installed signing key. Each UTF-8 row has three tab-separated fields in order, old lowercase SHA-256 (or a dash for an absent file), new lowercase SHA-256 and relative path. Use only bin, txt and sqlite files under assets/ or input/assets/. Package the resulting signed APK as companion.apk beside Sync-Assets.ps1, Sync-Assets.cmd and the matching relative asset tree. The APK pins the manifest. For the demo, pass `-Package org.example.localstategateway.demo` to the PowerShell script. See the [worked demo](BYO-SETUP.zh-CN.md#手机资源一键增量同步). Never commit private kits.
+
+## Check compatibility before importing saves
+
+Run `lsg-server config.toml --check-byo` for a compiled business pack. It reads the pack metadata before opening any save or listener. The same binding checks run on startup. This command does not replace `--check` or gameplay tests.
+
+Set `labels = "input/labels.json"` in the existing `[byo]` section. Use a flat UTF-8 JSON string dictionary. Merge entries with existing item names. Restart after changes. The keys in [labels.example.json](labels.example.json) are neutral examples. The sample values are only valid for data using those exact neutral identifiers.
+
+For a pack with a renamed tutorial policy supply the complete list below. Match values exactly, including case and prefix punctuation. Obtain them from the pack producer or the original model metadata. Use the rule in `meta/battle → runtime → teaching_battles → models → npc_support → policy → offline_rule` for the first support. Its formation counter is a separate key. Use the original chapter field and version, source mechanism prefix, reward and crafting tags, expiry delimiter and account-link error field. Also set `byo.script_origin` to the original script URL origin without a trailing slash. Checking compares the tutorial rule, example script origin and chapter prefix when available. For keys absent from pack metadata it can check presence and syntax only.
+
+### Verify a known-good labels file
+
+If your pack provider supplies a trusted SHA-256 digest for the complete labels file, set `labels_sha256` in the same `[byo]` section as `labels`. Enclose the 64 hexadecimal characters in double quotes. Use this option only with a gateway that supports it. Older gateways reject unknown settings.
+
+To inspect your local copy in PowerShell, run `(Get-FileHash -LiteralPath .\input\labels.json -Algorithm SHA256).Hash` from the gateway directory. Compare the result with the independent reference before using it. A digest calculated from an unverified file cannot confirm its contents.
+
+Both startup and `--check-byo` compare the exact file bytes before loading the dictionary. Even formatting changes affect the digest. On mismatch, restore the matching file or obtain the updated file and digest together. Without this optional setting, existing packs keep their metadata checks.
+
+#### Required mapping keys
+
+- `Expiry marker`
+- `c-chapter_scale-user-confirmed-capability-v1`
+- `chapter_scaleCapability`
+- `offline-catalog-daily-multiple-chests-v1`
+- `offline-intro-first-support-formation-v1`
+- `offline-intro-first-support-v1`
+- `offline-local-workshop-v1`
+- `offline-main-chapter_scale-source-`
+- `offline-pre-russia-starter-growth-v2`
+- `offline-starter-first-native-np-unlock-v1`
+- `serviceError`
+
+Optional localized text keys
+
+`Boss`, `Catalog changed`, `Challenge`, `Duplicate reward`, `Gear 3`, `Gear 4`, `Gear 5`, `Local rules`, `Local shop`, `Login bonus`, `New profile`, `No active battle`, `No battle to resume.`, `One use only`, `Resource run A`, `Resource run B`, `Restock token`, `Return to the title to refresh.`, `Series reward`, `Story reward`, `Supplies`, `Total reward`, `Unit 3`, `Unit 4`, `Unit 5`, `Use one token per reset.`.
+
+Additional locale and fixture keys
+
+`Boss alternate`, `Boss localized`, `Challenge alternate`, `Login bonus alternate`, `Series alternate`, `Total alternate`, `Temporary actor field`, `No active battle alternate`, `No battle to resume. alternate`, `Catalog changed alternate`, `Return to the title to refresh. alternate`, `Story reward alternate`, `Item <id>`.
+
+### Updating a local pack with 60 labels
+
+Keep the server binary, labels and digest from the same reviewed build. The reference bundle has 60 entries including item and display labels. Other packs can have a different number. The sample dictionary in this repository is incomplete for external packs.
+
+1. Stop the gateway and back up the existing configuration and labels. Leave the save directory in place.
+2. Verify the supplied checksums. Copy the matching `labels.json` to `input/labels.json`. Copy only the 64 hexadecimal characters from `labels.json.sha256` into `labels_sha256` under the existing `[byo]` section. Avoid re-saving the JSON in an editor.
+3. Run `.\lsg-server.exe .\config.toml --check-byo` before starting the server. If you maintain custom labels, review them separately and supply the digest for your actual file. Do not use the reference digest after merging custom content.
+
+This update uses the existing encounter catalog for seven personal battles and one transformation battle. It reconciles the aggregate item counts against the native enemy roles, without counting alternate forms twice. A separate group of four archived raids is restricted to one clear per account after the corresponding prerequisite. Shared repeat encounters stay closed. No save reset is required.

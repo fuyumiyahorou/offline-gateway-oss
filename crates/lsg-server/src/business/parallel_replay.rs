@@ -257,12 +257,9 @@ impl Catalog {
 impl Chapter {
     fn isolated_ids(&self, name: &str, rule: &Value) -> Result<Vec<Value>> {
         let mut ids = rows(rule, "ids")?.to_vec();
-        // Older packs omit the story-only deck namespace from this chapter.
-        // It must be round-local just like a numbered event formation.
-        if name == "userEventDeck"
-            && self.phases()?.contains_key("94061901")
-            && !ids.contains(&json!(0))
-        {
+        // Story formations use eventId zero even in chapters that also have
+        // numbered events. Save, project and restore that namespace per round.
+        if name == "userEventDeck" && rule["field"] == "eventId" && !ids.contains(&json!(0)) {
             ids.push(json!(0));
         }
         Ok(ids)
@@ -712,6 +709,19 @@ pub fn verify(config: &Config, path: &std::path::Path) -> Result<Value> {
 #[cfg(test)]
 mod first_round_tests {
     use super::*;
+
+    #[test]
+    fn story_decks_are_round_local_with_or_without_numbered_events() -> Result<()> {
+        let chapter = Chapter { rule: json!({}) };
+        for ids in [json!([]), json!([7]), json!([7, 0])] {
+            let rule = json!({"field":"eventId","ids":ids});
+            let isolated = chapter.isolated_ids("userEventDeck", &rule)?;
+            assert_eq!(isolated.iter().filter(|v| **v == 0).count(), 1);
+            assert_eq!(isolated.contains(&json!(7)), ids != json!([]));
+            assert_eq!(json!(chapter.isolated_ids("userEvent", &rule)?), ids);
+        }
+        Ok(())
+    }
 
     #[test]
     fn first_round_is_owned_idle_and_non_destructive() -> Result<()> {

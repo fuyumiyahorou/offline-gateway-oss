@@ -61,6 +61,11 @@ async fn main() -> Result<()> {
             2
         },
     );
+    if cmd.as_deref() == Some("--check-byo") {
+        lsg_server::business::pack::check_byo(&config)?;
+        println!("OK BYO runtime profile and model labels");
+        return Ok(());
+    }
     if cmd.as_deref() == Some("--compare") {
         return maintenance::compare(
             &config,

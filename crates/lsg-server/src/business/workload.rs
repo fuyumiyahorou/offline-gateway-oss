@@ -41,7 +41,7 @@ pub(super) fn rules(boosted: bool, pin: &str) -> ReleaseRules {
         historical: enabled(boosted, pin),
         personal: boosted
             && pin == MASTER
-            && std::env::var("LSG_PERSONAL_BOSS").as_deref() == Ok("1"),
+            && std::env::var("LSG_PERSONAL_BOSS").as_deref() != Ok("0"),
     }
 }
 pub(super) fn enabled(boosted: bool, pin: &str) -> bool {

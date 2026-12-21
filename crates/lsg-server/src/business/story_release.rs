@@ -206,7 +206,42 @@ struct Observation<'a, 'b> {
     offline: Vec<Value>,
     dates: Vec<Value>,
 }
+fn local_raid(q: i64) -> Option<(i64, i64)> {
+    match q {
+        94065001 => Some((94064905, 1)),
+        94065002 => Some((94064908, 2)),
+        94065003 => Some((94064910, 3)),
+        94065004 => Some((94064912, 4)),
+        _ => None,
+    }
+}
+#[test]
+fn personal_raid_scope() {
+    for (i, prior) in [94064905, 94064908, 94064910, 94064912]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(local_raid(94065001 + i as i64), Some((prior, i as i64 + 1)));
+    }
+    assert!(local_raid(94065000).is_none() && local_raid(94065005).is_none());
+}
 impl Observation<'_, '_> {
+    fn local_raid_release(&self, current: i64) -> Option<(i64, i64)> {
+        let (prior, index) = local_raid(current)?;
+        let conditions = self.source.releases.get(&current)?;
+        if self.source.excluded.contains(&current)
+            || !conditions
+                .iter()
+                .any(|r| r["type"] == 1 && r["targetId"] == prior && r["value"] == 0)
+            || !conditions
+                .iter()
+                .any(|r| r["type"] == 71 && r["targetId"] == 80349 && r["value"] == index)
+        {
+            return None;
+        }
+        Some((prior, index))
+    }
+
     fn progress(&self, q: i64, count: i64) -> Option<bool> {
         if !self.source.quests.contains_key(&q) || !self.source.phases.contains(&q) {
             return None;
@@ -410,6 +445,24 @@ impl Observation<'_, '_> {
         );
         let (kind, target, value) = (n(row, "type"), n(row, "targetId"), n(row, "value"));
         Ok(match kind {
+            12 if target == 0 && value == 0 && self.local_raid_release(current).is_some() => {
+                self.offline.push(
+                    json!({"offline_rule":"offline-personal-raid-date-v1","quest_id":current}),
+                );
+                Some(true)
+            }
+            71 if target == 80349
+                && self
+                    .local_raid_release(current)
+                    .is_some_and(|(_, idx)| idx == value) =>
+            {
+                let (prior, _) = local_raid(current).context("personal raid source")?;
+                if self.progress(prior, 0) == Some(true) {
+                    self.personal(row, current)
+                } else {
+                    Some(false)
+                }
+            }
             12 => {
                 ensure!(target == 0 && value == 0, "unknown C3 quest date predicate");
                 let mut quest = *self

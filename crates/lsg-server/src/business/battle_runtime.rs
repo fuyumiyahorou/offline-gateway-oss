@@ -151,6 +151,9 @@ pub struct Runtime {
     parallel_replay: Option<parallel_replay::Catalog>,
 }
 impl Runtime {
+    pub(super) fn check_byo(&self) -> Result<()> {
+        crate::byo::validate_models(self.teaching_battles.as_ref())
+    }
     pub(super) fn storage(&mut self, io: &pack::Storage<'_>) -> Result<()> {
         self.catalog.storage(io)?;
         self.phases.storage(io, "release_phase")?;
@@ -383,6 +386,7 @@ impl Runtime {
                 Ok(value)
             })
             .transpose()?;
+        crate::byo::validate_models(teaching_battles.as_ref())?;
         Ok(Self {
             catalog,
             templates,
@@ -417,9 +421,10 @@ impl Runtime {
         }
     }
     pub(super) fn extended(&self, q: i64, p: i64, variant: i64) -> Option<&battle_extended::Model> {
-        self.extended_battles
-            .as_ref()
-            .and_then(|c| c.model(q, p, variant))
+        self.extended_battles.as_ref().and_then(|c| {
+            c.model(q, p, variant)
+                .or_else(|| c.recover(&self.catalog, q, p, variant))
+        })
     }
     pub fn setup_template(&self) -> &Value {
         &self.templates["setup_battle"]

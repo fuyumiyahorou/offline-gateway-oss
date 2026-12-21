@@ -129,12 +129,26 @@ pub(super) fn login_language(
                 }
                 .to_owned()
             } else {
-                format!("{message} login")
+                let key = if kind == "seqLoginBonus" {
+                    "Series alternate"
+                } else {
+                    "Total alternate"
+                };
+                let text = crate::byo::display(key);
+                if text == key {
+                    format!("{message} login")
+                } else {
+                    text.to_owned()
+                }
             };
             rows_mut(tables,"userPresentBox")?.push(json!({"presentId":watermark,"receiveUserId":scope,"objectId":id,"num":quantity,"giftType":gift_type,"lv":if *gift_type==1{1}else{0},"limitCount":0,"isAuto":false,"fromType":0,"fromId":0,"flag":0,"message":label,"messageId":0,"messageRefType":0,"createdAt":at,"updatedAt":at}));
             counters.insert("alloc:present".into(), watermark);
         }
-        let label = crate::byo::label("Login bonus");
+        let label = if zh {
+            crate::byo::label("Login bonus")
+        } else {
+            crate::byo::alternate("Login bonus")
+        };
         success[kind]
             .as_array_mut()
             .context("login announcements")?

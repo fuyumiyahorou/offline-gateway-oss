@@ -2,6 +2,7 @@
 use super::*;
 use std::io::BufRead;
 mod grand;
+mod recovery;
 #[derive(Serialize, Deserialize)]
 pub(super) struct Model {
     pub core: battle_main::Model,
@@ -11,6 +12,8 @@ pub(super) struct Model {
 pub(super) struct Catalog {
     #[serde(skip)]
     ordered_disabled: bool,
+    #[serde(skip)]
+    recovered: [std::sync::OnceLock<Model>; 8],
     #[serde(skip)]
     models: pack::Index<(String, i64, i64, i64), Model>,
 }
@@ -34,6 +37,48 @@ pub(super) fn event(master: &Value, q: i64) -> Result<i64> {
         .collect();
     ensure!(groups.len() <= 1, "unique source quest event");
     groups.first().map_or(Ok(0), |r| n(r, "groupId"))
+}
+
+// A support-only battle with exactly two declared positions and exactly
+// two eligible guests has no remaining player choice after the lead.
+fn paired_guest<'a>(
+    master: &'a Value,
+    key: (i64, i64),
+    lead: &Value,
+    formation: &Value,
+    at: i64,
+) -> Result<Option<&'a Value>> {
+    if formation["mode"] != "selected-support-only"
+        || formation["source"]["isNpcOnly"] != true
+        || !formation["definitions"].as_array().is_some_and(|defs| {
+            defs.iter()
+                .any(|r| r["type"] == 10 && r["rangeType"] == 1 && r["targetVals"] == json!([2]))
+        })
+    {
+        return Ok(None);
+    }
+    let eligible: Vec<_> = rows(master, "npcFollower")?
+        .iter()
+        .filter(|r| r["questId"] == key.0 && r["questPhase"] == key.1 && r["flag"] == 0)
+        .collect();
+    ensure!(
+        eligible.len() == 2
+            && eligible.contains(&lead)
+            && eligible[0]["leaderSvtId"] != eligible[1]["leaderSvtId"],
+        "ambiguous two-guest formation"
+    );
+    let other = if eligible[0] == lead {
+        eligible[1]
+    } else {
+        eligible[0]
+    };
+    ensure!(
+        n(other, "openedAt")? <= at
+            && (n(other, "closedAt")? <= 0 || n(other, "closedAt")? >= at)
+            && battle_npc::script(&other["npcScript"])?["eventDeckIndex"].is_null(),
+        "second guest is unavailable or position-bound"
+    );
+    Ok(Some(other))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -158,7 +203,33 @@ impl Catalog {
         Ok(Self {
             models: models.into(),
             ordered_disabled: false,
+            recovered: Default::default(),
         })
+    }
+    pub(super) fn recover(
+        &self,
+        catalog: &battle_catalog::Catalog,
+        q: i64,
+        p: i64,
+        variant: i64,
+    ) -> Option<&Model> {
+        if variant != 0 {
+            return None;
+        }
+        let (index, group) = match (q, p) {
+            (1000830..=1000836, 1) => ((q - 1000830) as usize, "pre-russia"),
+            (4000420, 6) => (7, "post-russia"),
+            _ => return None,
+        };
+        let cell = &self.recovered[index];
+        if cell.get().is_none() {
+            let entry = catalog.encounter(group, q, p, 0).ok()?;
+            let model = recovery::compile(entry, q, p)
+                .inspect_err(|err| eprintln!("encounter {q}/{p}: {err}"))
+                .ok()?;
+            let _ = cell.set(model);
+        }
+        cell.get()
     }
     pub(super) fn disable_ordered_calls(&mut self) {
         self.ordered_disabled = true;
@@ -610,7 +681,7 @@ impl Model {
         } else {
             vec![]
         };
-        if group == "post-russia" && event_party {
+        if matches!(group, "post-russia" | "servant") && event_party {
             for guest in event_party::indexed_guests(master, (q, p), &deck)? {
                 ensure!(
                     selection.is_none_or(|s| s["wrapper"]["leaderSvtId"] != guest["leaderSvtId"])
@@ -782,6 +853,15 @@ impl Model {
                 group != "pre-russia" || selection["follower_type"] == 3,
                 "source selected NPC type"
             );
+            if group == "servant"
+                && let Some(other) = paired_guest(master, (q, p), original, formation, at)?
+            {
+                ensure!(
+                    fixed.is_empty() && mode == "selected-support-only",
+                    "two-guest formation conflict"
+                );
+                fixed.push((2, other.clone()));
+            }
             let position = if shimousa_front {
                 let candidates: Vec<_> = rows(&deck, "svts")?
                     .iter()
@@ -899,6 +979,28 @@ impl Model {
             .find(|r| r["id"] == q)
             .context("extended quest source")?;
         let scope = n(&tables["userGame"][0], "userId")?;
+        if self.source["mechanism"] == "offline-source-role-recovery-v1" {
+            let late = (q, p) == (4000420, 6);
+            ensure!(
+                quest_war::war(master, q)? == Some(if late { 404 } else { 108 }),
+                "recovered encounter war mismatch"
+            );
+            let details: Vec<_> = rows(master, "mstQuestPhaseDetail")?
+                .iter()
+                .filter(|r| r["questId"] == q && r["phase"] == p)
+                .collect();
+            let cost_source = match (late, details.as_slice()) {
+                (true, [detail]) => *detail,
+                (false, []) => quest,
+                _ => bail!("unexpected phase cost override"),
+            };
+            ensure!(
+                cost_source["flag"] == self.core.ap["effective_AP_flag"]
+                    && cost_source["consumeType"] == 1
+                    && cost_source["actConsume"] == self.core.ap["base_cost"],
+                "recovered AP source differs"
+            );
+        }
         let progress: Vec<_> = rows(tables, "userQuest")?
             .iter()
             .filter(|r| r["questId"] == q)
@@ -1178,5 +1280,27 @@ impl Model {
             ]))?);
         }
         Ok(pin)
+    }
+}
+
+#[cfg(test)]
+mod paired_tests {
+    use super::*;
+    #[test]
+    fn pair_is_exact_and_phase_local() -> Result<()> {
+        let f = json!({"mode":"selected-support-only","source":{"isNpcOnly":true},"definitions":[{"type":10,"rangeType":1,"targetVals":[2]}]});
+        let mut m = json!({"npcFollower":[
+            {"questId":5,"questPhase":1,"flag":0,"leaderSvtId":10,"openedAt":1,"closedAt":9,"npcScript":"{}"},
+            {"questId":5,"questPhase":1,"flag":0,"leaderSvtId":11,"openedAt":1,"closedAt":9,"npcScript":"{}"}
+        ]});
+        let lead = m["npcFollower"][0].clone();
+        assert_eq!(
+            paired_guest(&m, (5, 1), &lead, &f, 2)?.context("guest")?["leaderSvtId"],
+            11
+        );
+        assert!(paired_guest(&m, (5, 1), &lead, &f, 10).is_err());
+        m["npcFollower"][1]["questPhase"] = json!(2);
+        assert!(paired_guest(&m, (5, 1), &lead, &f, 2).is_err());
+        Ok(())
     }
 }

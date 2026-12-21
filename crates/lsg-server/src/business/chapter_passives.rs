@@ -348,8 +348,15 @@ pub(super) fn prepare(m: &Value, t: &Value, battle: &mut Value, at: i64) -> Resu
             {
                 release_filter(m, alt)?;
             }
-            if row_released(m, t, r, at)? {
-                sources(m, n(r, "eventId")?)?;
+            // An unrelated live event does not activate its bonus in
+            // this chapter. Never import its passives or treat it as a
+            // chapter skill family solely because its dates overlap.
+            let primary = n(r, "eventId")?;
+            if (matches!(primary, 80044 | 80059 | 80072 | 80077)
+                || r["script"]["otherValidEventId"] == event)
+                && row_released(m, t, r, at)?
+            {
+                sources(m, primary)?;
             }
         }
         additions.push((

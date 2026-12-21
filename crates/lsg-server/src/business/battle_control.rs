@@ -89,7 +89,7 @@ pub fn resume(
     let mut payload = packet("battle_resume", json!({}), projection, at);
     if active.is_empty() {
         payload["response"][0]["resCode"] = json!("99");
-        payload["response"][0]["fail"] = json!({"action":"invalid_battle","csId":"offline-no-active-battle","errorType":0,"detail":crate::byo::label("No battle to resume."),"title":crate::byo::label("No active battle")});
+        payload["response"][0]["fail"] = json!({"action":"invalid_battle","csId":"offline-no-active-battle","errorType":0,"detail":crate::byo::alternate("No battle to resume."),"title":crate::byo::alternate("No active battle")});
     }
     Ok(payload)
 }

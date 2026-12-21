@@ -205,7 +205,7 @@ pub fn check_version(fields: &Fields, current: i64) -> Result<Value> {
         false
     };
     let fail = if stale {
-        json!({"action":"goto_title","csId":"offline-summon-catalog-refresh","title":crate::byo::label("Catalog changed"),"detail":crate::byo::label("Return to the title to refresh."),"errorType":0})
+        json!({"action":"goto_title","csId":"offline-summon-catalog-refresh","title":crate::byo::alternate("Catalog changed"),"detail":crate::byo::alternate("Return to the title to refresh."),"errorType":0})
     } else {
         json!({})
     };

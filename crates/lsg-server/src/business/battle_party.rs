@@ -775,7 +775,7 @@ impl<'a> Party<'a> {
         );
         let np = self
             .selected("mstSvtTreasureDevice", owned, t, at, 1, temporary)?
-            .context("owned NP missing")?;
+            .with_context(|| format!("owned NP missing for servant {sid}"))?;
         ensure!(
             self.ids["mstTreasureDevice"].contains(&n(np, "treasureDeviceId"))
                 && (1..=5).contains(&integer(owned, "treasureDeviceLv1")?),
@@ -1387,7 +1387,8 @@ pub fn verify(config: &Config, path: &std::path::Path) -> Result<Value> {
                 &tables,
                 integer(&case, "at")?,
                 &equipment,
-                case["temporary_starter"] == true,
+                case["temporary_starter"] == true
+                    || case[crate::byo::label("Temporary actor field")] == true,
             )
         };
         if case["rejected"] == true {

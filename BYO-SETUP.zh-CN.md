@@ -407,3 +407,54 @@ Copy-Item .\dist\local-state-gateway-arm64-demo.apk "$kit\companion.apk"
 ```
 
 正式通用版构建时去掉 `-Demo`，使用原签名、递增版本号，复制对应正式 APK 为 `companion.apk`。正式版可直接使用套件中的 CMD。清单每行按顺序写旧文件 SHA-256、新文件 SHA-256 和相对路径，三列用制表符分隔，哈希小写，新增文件的旧哈希填 `-`。只允许 `assets/` 或 `input/assets/` 下的 bin、txt、sqlite 资源。每套数据必须提供匹配的资源和索引。清单随 APK 签名，修改后必须重建。请勿将本地资源、存档、密钥或安装包加入源码仓库。
+
+## 首次助战报错时怎样检查数据包
+
+1. 先备份现有的 `input/labels.json`。打开 `config.toml`，在已有的 `[byo]` 小节里确认有 `labels = "input/labels.json"`。保留原来的道具名，不能直接拿示例覆盖。无需删除 `state` 或重建账号。
+2. 在新版网关程序所在文件夹打开 PowerShell，运行 `.\lsg-server.exe .\config.toml --check-byo`。这个检查适用于编译好的运行包，不打开存档，不占用端口。正常启动时也会检查。
+3. 如果提示缺少键，向数据包提供者索要该版本的完整对照表。把对应项合并进同一个 JSON 对象，使用 UTF-8 保存，再检查并重启网关。[示例文件](labels.example.json) 右边仅是中性占位值，旧数据包必须换成其实际值。手机需要同步伴侣实际加载的数据文件。
+4. 首次助战的值来自 `meta/battle → runtime → teaching_battles → models → npc_support → policy → offline_rule`，和编队计数键分开填写。剧情来源 `script_origin` 填原始剧本链接的来源地址，末尾不加斜杠。程序核对教程规则及可用的剧情来源和章节前缀。数据包里没有参照值的键只能检查是否填写和基本格式，仍需实际验证。
+
+### 如何检查文件有没有换错（可选）
+
+如果提供者给了这份完整 `labels.json` 的 SHA-256 校验值，且网关已支持 `labels_sha256`，可以按下面操作。旧版网关遇到新配置项会报错。没有可信校验值时跳过本节，原有检查仍然有效。
+
+1. 在网关目录打开 PowerShell，运行 `(Get-FileHash -LiteralPath .\input\labels.json -Algorithm SHA256).Hash`。如果文件放在别处，把命令中的路径换成实际路径。
+2. 将输出与提供者给出的 64 位校验值逐字比较，字母大小写不影响。只计算自己手头文件的校验值，无法证明里面的映射正确。
+3. 确认一致后，在 `config.toml` 已有的 `[byo]` 下、`labels` 那一行的下面写入 `labels_sha256 = "这里填提供者给出的64位校验值"`。替换引号里的说明文字，保留英文双引号。
+4. 重新运行 `.\lsg-server.exe .\config.toml --check-byo`。启动网关时也会核对整个文件。出现 `labels_sha256 mismatch` 时，先恢复匹配的文件。空格、换行或道具名变动也会改变校验值。升级数据包后，请一起核对新文件和新校验值。
+
+#### 必需映射键
+
+使用旧版教程策略的运行包需提供下面这些键。
+
+- `Expiry marker`
+- `c-chapter_scale-user-confirmed-capability-v1`
+- `chapter_scaleCapability`
+- `offline-catalog-daily-multiple-chests-v1`
+- `offline-intro-first-support-formation-v1`
+- `offline-intro-first-support-v1`
+- `offline-local-workshop-v1`
+- `offline-main-chapter_scale-source-`
+- `offline-pre-russia-starter-growth-v2`
+- `offline-starter-first-native-np-unlock-v1`
+- `serviceError`
+
+可选的文本键
+
+`Boss`, `Catalog changed`, `Challenge`, `Duplicate reward`, `Gear 3`, `Gear 4`, `Gear 5`, `Local rules`, `Local shop`, `Login bonus`, `New profile`, `No active battle`, `No battle to resume.`, `One use only`, `Resource run A`, `Resource run B`, `Restock token`, `Return to the title to refresh.`, `Series reward`, `Story reward`, `Supplies`, `Total reward`, `Unit 3`, `Unit 4`, `Unit 5`, `Use one token per reset.`.
+
+其他语言和测试数据键
+
+`Boss alternate`, `Boss localized`, `Challenge alternate`, `Login bonus alternate`, `Series alternate`, `Total alternate`, `Temporary actor field`, `No active battle alternate`, `No battle to resume. alternate`, `Catalog changed alternate`, `Return to the title to refresh. alternate`, `Story reward alternate`, `Item <id>`.
+
+### 拿到配套的 60 项标签包后怎么更新
+
+这份配套文件有 60 项，包含道具名和界面文字。其他数据包的条目数量可能不同。请保留自己原来的存档目录，按下面的步骤操作。
+
+1. 关闭网关，备份原来的 `config.toml` 和 `input/labels.json`。核对同一批次的文件校验值。
+2. 确认使用配套数据包后，把候选包的 `labels.json` 复制到 `input` 目录。不要拿仓库里的示例文件覆盖它，也不要用编辑器重新保存。
+3. 打开 `labels.json.sha256`，只复制开头的 64 位校验值。按上文在原有的 `[byo]` 中填写 `labels_sha256`。如果曾自行合并标签，需要另外复核实际文件和校验值。
+4. 在网关目录运行 `.\lsg-server.exe .\config.toml --check-byo`。检查通过后再正常启动。如果报错，先检查是否混用了不同批次的程序和文件。
+
+本次兼容修复按关卡资料核对七场个人战与一场变身战的掉落，变身前后重复出现的记录只按实际位置计算。另有四场限时讨伐改为通关对应前置关卡后个人可打一次，不需要联机或重置存档。原来排除的共享重复战仍然关闭。

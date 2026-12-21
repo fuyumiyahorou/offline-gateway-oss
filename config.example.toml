@@ -22,6 +22,7 @@ index_header = "@LocalDataVersion1,"     # Exact prefix after the checksum line
 [byo]
 # script_origin = "https://example.invalid" # Metadata comparison only, never fetched
 # labels = "input/labels.json"           # Neutral text to replacement text
+# labels_sha256 = "<trusted 64-digit SHA-256 of the complete labels file>"
 historical_windows = "input/windows.json" # Optional sorted [id,phase,time] rows
 
 [assets]

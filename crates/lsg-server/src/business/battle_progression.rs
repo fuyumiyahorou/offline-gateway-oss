@@ -531,7 +531,6 @@ pub(super) fn gains(
             // neither multiply bond here nor admit arbitrary foreign options.
             if boosted
                 && pin == workload::MASTER
-                && std::env::var("LSG_SCOPED_BOND").as_deref() == Ok("1")
                 && e["options"]["EventId"].as_i64().is_some_and(|v| v != event)
                 && chapter_passives::bond_effect(master, source, event)? == Some(false)
             {

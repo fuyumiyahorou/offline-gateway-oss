@@ -132,21 +132,18 @@ fn integer(row: &Value, key: &str) -> Result<i64> {
         .as_i64()
         .with_context(|| format!("event-deck integer {key}"))
 }
+fn wave_deck(q: i64) -> Option<i64> {
+    match q {
+        94086401 | 94086402 | 94094401 | 94094402 | 94141901 | 94146201 | 94146202 => Some(70),
+        94141902 => Some(94141901),
+        94141903 => Some(94141902),
+        94141904 | 94141906 => Some(94141903),
+        _ => None,
+    }
+}
+
 pub(super) fn president(q: i64) -> bool {
-    matches!(
-        q,
-        94086401
-            | 94086402
-            | 94094401
-            | 94094402
-            | 94141901
-            | 94141902
-            | 94141903
-            | 94141904
-            | 94141906
-            | 94146201
-            | 94146202
-    )
+    wave_deck(q).is_some()
 }
 
 // Wave ids refer to native slot identities. Positions start at one in each trio.
@@ -430,6 +427,21 @@ pub(super) fn submitted(
     deck: &Value,
 ) -> Result<Option<Submitted>> {
     let slots = rows(deck, "svts")?;
+    // Indexed guests have their own source-bound slots. They do not
+    // occupy the single submitted-support role.
+    let indexed = indexed_guests(master, key, deck)?;
+    if !indexed.is_empty() {
+        ensure!(
+            slots
+                .iter()
+                .filter(|s| s["npcFollowerSvtId"].as_i64().is_some_and(|v| v != 0))
+                .all(|s| indexed
+                    .iter()
+                    .any(|w| w["leaderSvtId"] == s["npcFollowerSvtId"])),
+            "indexed and unbound NPC hints cannot be mixed"
+        );
+        return Ok(None);
+    }
     let mut hints = slots
         .iter()
         .filter(|s| s["npcFollowerSvtId"].as_i64().is_some_and(|v| v != 0));
@@ -577,7 +589,7 @@ pub(super) fn save_post(
                 && president(q)
                 && script["waveSetup"] == 1
                 && script["useEventDeckNo"] == deck_no
-                && deck_no == 70,
+                && wave_deck(q) == Some(deck_no),
             "unbound president deck"
         );
         let mut carrier = rows(tables, "userDeck")?
@@ -682,7 +694,7 @@ pub(super) fn single_npc(formation: &Value) -> bool {
     })
 }
 
-// A historical chapter may bind a selectable NPC to a scripted slot
+// A source phase may bind a selectable NPC to a scripted slot
 // without marking it mandatory. Only accept an explicit matching submission.
 pub(super) fn indexed_guests<'a>(
     master: &'a Value,
@@ -690,18 +702,27 @@ pub(super) fn indexed_guests<'a>(
     deck: &Value,
 ) -> Result<Vec<&'a Value>> {
     let mut guests = Vec::new();
-    if historical::family(master, q).is_none() {
-        return Ok(guests);
-    }
     for w in rows(master, "npcFollower")?
         .iter()
         .filter(|w| w["questId"] == q && w["questPhase"] == p && w["flag"] == 0)
     {
-        if let Some(pos) = battle_npc::script(&w["npcScript"])?["eventDeckIndex"].as_i64()
-            && (1..=6).contains(&pos)
-            && rows(deck, "svts")?
-                .iter()
-                .any(|s| s["id"] == pos && s["npcFollowerSvtId"] == w["leaderSvtId"])
+        if !rows(deck, "svts")?
+            .iter()
+            .any(|s| s["npcFollowerSvtId"] == w["leaderSvtId"])
+        {
+            continue;
+        }
+        let script = battle_npc::script(&w["npcScript"])?;
+        let explicit = matches!((q, p), (3000403, 1 | 2) | (3000505, 3)) && script == json!({});
+        if explicit
+            || script["eventDeckIndex"].as_i64().is_some_and(|pos| {
+                (1..=6).contains(&pos)
+                    && deck["svts"].as_array().is_some_and(|slots| {
+                        slots
+                            .iter()
+                            .any(|s| s["id"] == pos && s["npcFollowerSvtId"] == w["leaderSvtId"])
+                    })
+            })
         {
             guests.push(w);
         }
@@ -718,7 +739,12 @@ pub(super) fn fixed_position(wrapper: &Value, deck: &Value, automatic: bool) -> 
     }
     let slots = rows(deck, "svts")?;
     ensure!(
-        automatic && script == json!({}) && slots.iter().all(|s| s["userSvtId"] == 0),
+        script == json!({})
+            && ((automatic && slots.iter().all(|s| s["userSvtId"] == 0))
+                || (wrapper["flag"] == 0
+                    && slots
+                        .iter()
+                        .any(|s| s["npcFollowerSvtId"] == wrapper["leaderSvtId"]))),
         "automatic NPC cannot replace owned actors"
     );
     let mut selected = slots
@@ -796,6 +822,44 @@ fn store_owned(tables: &mut Value, request: &Request, deck_no: i64, scope: i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn indexed_support_requires_an_exact_phase_slot_and_leader() -> Result<()> {
+        let m = json!({"npcFollower":[{"questId":9,"questPhase":1,"flag":0,"leaderSvtId":91,"npcScript":"{\"eventDeckIndex\":2}"}]});
+        let mut d = json!({"svts":[{"id":2,"npcFollowerSvtId":91}]});
+        assert_eq!(super::indexed_guests(&m, (9, 1), &d)?.len(), 1);
+        assert!(super::indexed_guests(&m, (9, 2), &d)?.is_empty());
+        d["svts"][0]["id"] = json!(1);
+        assert!(super::indexed_guests(&m, (9, 1), &d)?.is_empty());
+        d["svts"][0]["id"] = json!(2);
+        d["svts"][0]["npcFollowerSvtId"] = json!(92);
+        assert!(super::indexed_guests(&m, (9, 1), &d)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn submitted_guests_need_a_permitted_phase_and_unique_front_slot() -> Result<()> {
+        let mut m = json!({"npcFollower":[{"questId":3000505,"questPhase":3,"flag":0,"leaderSvtId":98,"npcScript":"{}"}]});
+        let mut d = json!({"svts":[{"id":2,"initPos":2,"npcFollowerSvtId":98,"userSvtId":0}]});
+        let guests = super::indexed_guests(&m, (3000505, 3), &d)?;
+        assert_eq!(guests.len(), 1);
+        assert_eq!(super::fixed_position(guests[0], &d, false)?, 2);
+        d["svts"][0]["initPos"] = json!(4);
+        assert!(super::fixed_position(guests[0], &d, false).is_err());
+        m["npcFollower"][0]["questPhase"] = json!(4);
+        assert!(super::indexed_guests(&m, (3000505, 4), &d)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn wave_decks_are_bound_to_their_source() {
+        assert_eq!(super::wave_deck(94141901), Some(70));
+        assert_eq!(super::wave_deck(94141902), Some(94141901));
+        assert_eq!(super::wave_deck(94141903), Some(94141902));
+        assert_eq!(super::wave_deck(94141904), Some(94141903));
+        assert_eq!(super::wave_deck(94141906), Some(94141903));
+        assert_eq!(super::wave_deck(94141905), None);
+    }
+
     #[test]
     fn president_wave_coordinates_are_not_ordinary_decks() -> Result<()> {
         let mut input = fields();

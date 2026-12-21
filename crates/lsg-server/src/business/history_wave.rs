@@ -48,7 +48,7 @@ pub fn synthesize(input: &WaveInput, roster: &BTreeMap<i64, Opponent>) -> Result
     let level = q["recommendLv"].as_str().context("level")?;
     let lv = match level {
         "EX" => 100,
-        _ => level.trim_end_matches('+').parse::<i64>()?,
+        _ => level.trim_end_matches(['+', '★']).parse::<i64>()?,
     };
     ensure!((1..=120).contains(&lv), "invalid level");
     let classes: Vec<i64> = serde_json::from_value(p["classIds"].clone())?;
@@ -56,9 +56,20 @@ pub fn synthesize(input: &WaveInput, roster: &BTreeMap<i64, Opponent>) -> Result
         !classes.is_empty() && classes.len() <= 9,
         "invalid class list"
     );
-    let boss = [crate::byo::label("Boss"), crate::byo::label("Challenge")]
-        .iter()
-        .any(|s| name.contains(s));
+    let boss = [
+        "Boss",
+        "Challenge",
+        "Boss alternate",
+        "Boss localized",
+        "Challenge alternate",
+    ]
+    .iter()
+    .any(|key| {
+        let text = crate::byo::display(key);
+        !text.is_empty()
+            && (matches!(*key, "Boss" | "Challenge") || text != *key)
+            && name.contains(text)
+    });
     let desired = if boss {
         1
     } else if kind == 5 && input.scripts.is_empty() {

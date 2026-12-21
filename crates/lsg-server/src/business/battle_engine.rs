@@ -2620,16 +2620,38 @@ pub(super) struct Engine {
     difficulty: String,
 }
 fn ordered_calls_enabled(boosted: bool, pin: &str) -> bool {
-    boosted && pin == workload::MASTER && std::env::var("LSG_ORDERED_CALLS").as_deref() == Ok("1")
+    boosted && pin == workload::MASTER && std::env::var("LSG_ORDERED_CALLS").as_deref() != Ok("0")
 }
 impl Engine {
     pub(super) fn storage(&mut self, io: &pack::Storage<'_>) -> Result<()> {
+        self.check_byo()?;
         self.runtime.storage(io)
+    }
+    pub(super) fn check_byo(&self) -> Result<()> {
+        self.runtime.check_byo()
     }
     pub(super) fn apply_admission(&mut self, boosted: bool) {
         if !ordered_calls_enabled(boosted, &self.pin) {
             self.runtime.disable_ordered_calls();
         }
+    }
+    pub(super) fn needs_release_tables(&self, quest: i64, phase: i64) -> Result<bool> {
+        // Chapter passives and permanent story milestones depend on
+        // off-team skills and non-base limit forms, including on victory.
+        if (1000000..=1000011).contains(&quest) {
+            // Preserve the compact tutorial support projection.
+            return Ok(false);
+        }
+        if starter_story_growth::applies((quest, phase)) || (2000100..=2000499).contains(&quest) {
+            return Ok(true);
+        }
+        let Some(model) = self.runtime.extended(quest, phase, 0) else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            model.group()?,
+            "pre-russia" | "post-russia" | "main-interlude"
+        ))
     }
     pub(super) fn panel_kinds(&self) -> BTreeMap<i64, &str> {
         self.runtime.panel_kinds()
@@ -3696,16 +3718,19 @@ impl Engine {
                     .or_else(|| entry["quest"]["recommendLv"].as_str()?.parse().ok())
                     .filter(|v| *v >= 0)
                     .or_else(|| {
-                        (kind == "history")
-                            .then(|| match entry["quest"]["recommendLv"].as_str()? {
-                                "EX" => Some(100),
-                                v => v
-                                    .trim_end_matches(['+', '★'])
-                                    .parse()
-                                    .ok()
-                                    .filter(|v: &i64| *v >= 0),
-                            })
-                            .flatten()
+                        (matches!(
+                            kind,
+                            "history" | "post-russia" | "servant" | "main-interlude"
+                        ))
+                        .then(|| match entry["quest"]["recommendLv"].as_str()? {
+                            "EX" => Some(100),
+                            v => v
+                                .trim_end_matches(['+', '★'])
+                                .parse()
+                                .ok()
+                                .filter(|v: &i64| *v >= 0),
+                        })
+                        .flatten()
                     })
                     .context("phase QP recommended level")?
                     .checked_add(4)

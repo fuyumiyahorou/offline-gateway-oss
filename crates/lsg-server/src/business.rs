@@ -2003,8 +2003,10 @@ impl Gateway {
             for table in ["userPresentBox", "userPresentHistory"] {
                 if let Some(rows) = projection.get_mut(table).and_then(Value::as_array_mut) {
                     for row in rows {
-                        if row["message"] == "Story reward" {
-                            row["message"] = json!(crate::byo::label("Story reward"));
+                        if row["message"] == "Story reward"
+                            || row["message"] == crate::byo::label("Story reward")
+                        {
+                            row["message"] = json!(crate::byo::alternate("Story reward"));
                         }
                     }
                 }

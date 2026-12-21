@@ -471,6 +471,7 @@ pub struct Byo {
     pub script_origin: Option<String>,
     pub historical_windows: Option<PathBuf>,
     pub labels: Option<PathBuf>,
+    pub labels_sha256: Option<String>,
 }
 
 fn valid_host(s: &str) -> bool {
