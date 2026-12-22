@@ -7,6 +7,7 @@ pub const ROUTES: &[&str] = &[
     "/card/combineExceed",
 ];
 fn target(master: &Value, tables: &Value, fields: &Fields) -> Result<Value> {
+    inventory::unique_inventory(tables)?;
     ensure!(!list(tables, "battle").any(|_| true), "active battle");
     let id = number(fields, "baseUserSvtId")?;
     let row = list(tables, "userSvt")
@@ -15,7 +16,7 @@ fn target(master: &Value, tables: &Value, fields: &Fields) -> Result<Value> {
     ensure!(
         row["userId"] == tables["userGame"][0]["userId"]
             && def(master, &row["svtId"])?["type"] == 1
-            && matches!(n(row, "status")?, 0 | 1),
+            && matches!(n(row, "status")?, 0 | 1 | 16 | 17),
         "ordinary owned progression target required"
     );
     Ok(row.clone())

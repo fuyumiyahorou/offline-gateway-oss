@@ -581,7 +581,7 @@ pub fn cached_master_bytes(cache: &Path, plain: &[u8]) -> Result<PathBuf> {
     use std::io::Write;
     temp.write_all(wire.as_bytes())?;
     temp.as_file().sync_all()?;
-    temp.persist_noclobber(&path)?;
+    lsg_files::publish(temp.into_temp_path(), &path)?;
     Ok(path)
 }
 pub fn allocate_version(db: &mut rusqlite::Connection, identity: &Value, base: u64) -> Result<u64> {
@@ -688,7 +688,7 @@ impl AssetMount {
                 let p = mount.join(relative);
                 if p.is_file() {
                     let p = p.canonicalize()?;
-                    ensure!(p.starts_with(mount), "asset symlink escape");
+                    ensure!(p.starts_with(mount), "asset path escape");
                     selected = Some(p);
                     break;
                 }

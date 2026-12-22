@@ -132,13 +132,7 @@ pub fn lock(
         selected.len() == locking.len() + unlocking.len(),
         "duplicate or conflicting native lock instance"
     );
-    let mut existing = BTreeSet::new();
-    for row in list(tables, "userSvt").chain(list(tables, "userSvtStorage")) {
-        ensure!(
-            existing.insert(n(row, "id")?),
-            "ambiguous inventory instance"
-        );
-    }
+    inventory::unique_inventory(tables)?;
     let table = if flag(fields, "isStorage")? {
         "userSvtStorage"
     } else {

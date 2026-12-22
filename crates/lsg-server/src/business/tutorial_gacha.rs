@@ -64,8 +64,9 @@ pub fn draw(
         .filter_map(|r| r["id"].as_i64())
         .max()
         .unwrap_or(1)
-        .max(counters.get("tutorial:card_id").copied().unwrap_or(1))
-        + 1;
+        .max(counters.get("tutorial:card_id").copied().unwrap_or(1));
+    ensure!(id <= i64::MAX - 12, "tutorial card id exhausted");
+    id += 1;
     let mut infos = Vec::new();
     for position in 0..11 {
         let category = if position < 2 {

@@ -15,8 +15,19 @@ public final class Host extends Service {
         String[] command = new String[args.length + 1];
         command[0] = context.getApplicationInfo().nativeLibraryDir + "/libgateway.so";
         System.arraycopy(args, 0, command, 1, args.length);
-        return new ProcessBuilder(command).directory(dir)
-            .redirectErrorStream(true).redirectOutput(new File("/dev/null")).start();
+        ProcessBuilder builder = new ProcessBuilder(command).directory(dir).redirectErrorStream(true);
+        String cache = context.getCacheDir().getAbsolutePath();
+        builder.environment().put("TMPDIR", cache);
+        builder.environment().put("SQLITE_TMPDIR", cache);
+        Process process = builder.start();
+        // Drain diagnostics without depending on a device path or retaining user data.
+        new Thread(() -> {
+            try (InputStream stream = process.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                while (stream.read(buffer) != -1) { /* drain */ }
+            } catch (IOException ignored) { /* process exited */ }
+        }).start();
+        return process;
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -32,6 +43,12 @@ public final class Host extends Service {
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Local State Gateway").setContentText("Tap to manage")
             .setContentIntent(open).build());
+        // Activity callbacks and service start run on the main thread. A
+        // pending start must not race an import or asset verification.
+        if (Main.working.get()) {
+            stopSelf(id);
+            return START_NOT_STICKY;
+        }
         active = true;
         state = "Starting";
         new Thread(() -> {

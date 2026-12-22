@@ -1170,7 +1170,7 @@ impl<'a> Party<'a> {
         let mut info = template["battleInfo"].clone();
         let prototypes = rows(&info["myDeck"], "svts")?;
         ensure!(!prototypes.is_empty(), "native slot prototype missing");
-        let support = if support_count > 0 {
+        let mut support = if support_count > 0 {
             Some(
                 one(
                     prototypes.iter().filter(|r| r["isFollowerSvt"] == true),
@@ -1189,9 +1189,15 @@ impl<'a> Party<'a> {
             .clone();
         let mut used = BTreeSet::new();
         if let Some(support) = &support {
-            used.insert(integer(support, "userSvtId")?);
+            let guest = integer(support, "userSvtId")?;
+            ensure!(guest > 0, "missing guest actor");
+            used.insert(guest);
             for id in rows(support, "userSvtEquipIds")? {
-                used.insert(id.as_i64().context("support equipment reference")?);
+                let id = id.as_i64().context("support equipment reference")?;
+                ensure!(
+                    id == 0 || id > 0 && used.insert(id),
+                    "invalid guest equipment"
+                );
             }
         }
         let mut actors: Vec<_> = rows(&info, "userSvt")?
@@ -1203,9 +1209,17 @@ impl<'a> Party<'a> {
             actors.len() == used.len(),
             "archived support actor references missing"
         );
+        inventory::unique_inventory(t)?;
         let mut owned = BTreeMap::new();
         for row in list(t, "userSvt") {
             owned.insert(integer(row, "id")?, row);
+        }
+        if let Some(guest) = &mut support {
+            separate_guest(guest, &mut actors, &owned.keys().copied().collect())?;
+            used = actors
+                .iter()
+                .map(|a| integer(a, "id"))
+                .collect::<Result<_>>()?;
         }
         let mut cost = 0_i64;
         let mut new_slots = Vec::new();
@@ -1305,6 +1319,69 @@ impl<'a> Party<'a> {
         }
         Ok(battle)
     }
+}
+
+// Archived guests and player cards can have identical original numbers.
+// Only the guest's combat copy moves, including its equipment references.
+fn separate_guest(slot: &mut Value, actors: &mut [Value], reserved: &BTreeSet<i64>) -> Result<()> {
+    let mut used = reserved.clone();
+    let mut ids = BTreeSet::new();
+    for actor in actors.iter() {
+        let id = integer(actor, "id")?;
+        ensure!(id > 0 && ids.insert(id), "ambiguous archived actor");
+        used.insert(id);
+    }
+    let mut mapping = BTreeMap::new();
+    let mut next = 898_000_000_000_001_i64;
+    for id in ids.intersection(reserved) {
+        while !used.insert(next) {
+            next = next.checked_add(1).context("guest actor space exhausted")?;
+        }
+        mapping.insert(*id, next);
+    }
+    let remap = |v: &mut Value| {
+        if let Some(id) = v.as_i64().and_then(|id| mapping.get(&id)) {
+            *v = json!(id);
+        }
+    };
+    remap(&mut slot["userSvtId"]);
+    for gear in rows_mut(slot, "userSvtEquipIds")? {
+        remap(gear);
+    }
+    for actor in actors {
+        remap(&mut actor["id"]);
+        for field in ["equipTargetId1", "equipTargetId2", "equipTargetId3"] {
+            if let Some(v) = actor.get_mut(field) {
+                remap(v);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn archived_support_collision_preserves_definitions_and_positions() -> Result<()> {
+    let mut slot =
+        json!({"id":1,"initPos":1,"userSvtId":1,"userSvtEquipIds":[2],"svtEquipIds":[2]});
+    let mut actors = [
+        json!({"id":1,"svtId":1,"equipTargetId1":2}),
+        json!({"id":2,"svtId":2}),
+    ];
+    let own = BTreeSet::from([1, 2, 898_000_000_000_001]);
+    separate_guest(&mut slot, &mut actors, &own)?;
+    assert_eq!(slot["id"], 1);
+    assert_eq!(slot["svtEquipIds"][0], 2);
+    assert_eq!(actors[0]["svtId"], 1);
+    assert_eq!(actors[0]["id"], slot["userSvtId"]);
+    assert_eq!(actors[0]["equipTargetId1"], slot["userSvtEquipIds"][0]);
+    assert_eq!(actors[1]["id"], slot["userSvtEquipIds"][0]);
+    assert_ne!(actors[0]["id"], actors[1]["id"]);
+    assert!(
+        actors
+            .iter()
+            .all(|r| !own.contains(&r["id"].as_i64().unwrap()))
+    );
+    Ok(())
 }
 
 pub fn verify(config: &Config, path: &std::path::Path) -> Result<Value> {

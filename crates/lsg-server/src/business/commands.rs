@@ -59,6 +59,8 @@ pub fn code(
     fields: &Fields,
     at: i64,
 ) -> Result<Value> {
+    inventory::unique_inventory(tables)?;
+    inventory::unique_codes(tables)?;
     let sid = number(fields, "svtId")?;
     let idx = number(fields, "idx")?;
     ensure!(

@@ -3,6 +3,7 @@ use super::training::{def, list, n};
 use super::*;
 pub const ROUTES: &[&str] = &["/card/combineTd"];
 pub fn combine(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
+    inventory::unique_inventory(tables)?;
     ensure!(!list(tables, "battle").any(|_| true), "active battle");
     let id = number(fields, "baseUserSvtId")?;
     let number = number(fields, "num")?;
@@ -68,7 +69,8 @@ pub fn combine(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> 
         ensure!(
             row["svtId"] == target["svtId"]
                 && row["userId"] == target["userId"]
-                && row["status"] == 0,
+                && row["status"] == 0
+                && row.get("status2").is_none_or(|v| *v == 0),
             "NP material foreign, different or locked"
         );
         ensure!(

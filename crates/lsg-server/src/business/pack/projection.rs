@@ -267,7 +267,7 @@ impl Pack {
             Ok(())
         })?;
         output.as_file().sync_all()?;
-        output.persist_noclobber(&path)?;
+        lsg_files::publish(output.into_temp_path(), &path)?;
         Ok(path)
     }
 }

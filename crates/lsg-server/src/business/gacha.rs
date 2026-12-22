@@ -127,7 +127,8 @@ pub(super) fn allocate(
         .max()
         .unwrap_or(first - 1)
         .max(counters.get(key).copied().unwrap_or(first - 1))
-        + 1;
+        .checked_add(1)
+        .context("summon ID overflow")?;
     ensure!((first..end).contains(&id), "summon allocator exhausted");
     counters.insert(key.into(), id);
     Ok(id)

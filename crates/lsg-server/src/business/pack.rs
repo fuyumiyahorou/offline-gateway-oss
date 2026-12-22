@@ -309,7 +309,8 @@ pub fn build(config: &Config, dir: &Path) -> Result<()> {
     let path = dir.join("runtime_master.sqlite");
     ensure!(!path.exists(), "use a new pack directory");
     let mut g = Gateway::load(config)?;
-    let mut db = Connection::open(dir.join("building.sqlite"))?;
+    let stage = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+    let mut db = Connection::open(&stage)?;
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=-65536; CREATE TABLE records(kind TEXT,id BLOB,payload BLOB NOT NULL,PRIMARY KEY(kind,id));")?;
     let tx = db.transaction()?;
     let proj = lsg_assets_master::Projection::load(
@@ -443,7 +444,10 @@ pub fn build(config: &Config, dir: &Path) -> Result<()> {
         g.gamedata(&Fields::new(), at)?;
         let (pin, wire) = g.master_wire.as_ref().context("wire")?;
         let dest = dir.join(format!("{pin}.wire"));
-        std::fs::copy(wire, dest)?;
+        let mut stage = tempfile::NamedTempFile::new_in(dir)?;
+        std::io::copy(&mut std::fs::File::open(wire)?, stage.as_file_mut())?;
+        stage.as_file().sync_all()?;
+        stage.persist(dest)?;
     }
     let plan = g
         .story_engine
@@ -453,7 +457,7 @@ pub fn build(config: &Config, dir: &Path) -> Result<()> {
     put(&tx, "meta", &"story", &g.story_engine)?;
     tx.commit()?;
     drop(db);
-    std::fs::rename(dir.join("building.sqlite"), path)?;
+    lsg_files::publish(stage, &path)?;
     Ok(())
 }
 struct Catalogue {

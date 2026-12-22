@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.*;
 
 public final class Main extends Activity {
-    private static final AtomicBoolean working = new AtomicBoolean();
+    static final AtomicBoolean working = new AtomicBoolean();
     private TextView status;
     private File profile;
 
@@ -95,7 +95,7 @@ public final class Main extends Activity {
             File stage = null;
             String step = "preparing storage";
             try {
-                stage = Files.createTempDirectory(getFilesDir().toPath(), "incoming-").toFile();
+                stage = Files.createTempDirectory(profile.getParentFile().toPath(), "incoming-").toFile();
                 if (uri == null) {
                     check(stage, "--init-synthetic", new File(stage, "sample").getAbsolutePath());
                     if (!new File(stage, "sample/config.toml").isFile()) throw new IOException();

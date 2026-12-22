@@ -124,6 +124,7 @@ pub fn combine(
     at: i64,
     roll: u64,
 ) -> Result<Value> {
+    inventory::unique_inventory(tables)?;
     ensure!(!list(tables, "battle").any(|_| true), "active battle");
     let id = number(fields, "baseUserSvtId")?;
     let ids = array_field(fields, "materialUserSvtIds")?
@@ -210,9 +211,10 @@ pub fn combine(
             "foreign, locked or unsupported material"
         );
         inventory::unassigned(tables, *material_id)?;
+        // Engravings belong to the definition and survive consuming one copy.
         ensure!(
-            !list(tables, "userSvtCommandCode").any(|r| r["userSvtId"] == *material_id),
-            "material has command code reference"
+            card.get("status2").is_none_or(|v| *v == 0),
+            "protected training material"
         );
         if kind == 1 {
             ensure!(
@@ -379,6 +381,16 @@ pub fn combine(
     tables["userGame"][0]["qp"] =
         json!(n(&tables["userGame"][0], "qp")? - unit * consumed.len() as i64);
     tables["userGame"][0]["updatedAt"] = json!(at);
+    if let Some(levels) = tables
+        .get_mut("userSvtAppendPassiveSkillLv")
+        .and_then(Value::as_array_mut)
+    {
+        levels.retain(|r| {
+            !r["userSvtId"]
+                .as_i64()
+                .is_some_and(|id| consumed.contains(&id))
+        });
+    }
     project_growth(tables, &target, at)?;
     Ok(
         json!({"successResult":success,"returnedQp":unit*returned.len() as i64,"returnedUserSvtIds":returned,"getJoinSvts":[]}),

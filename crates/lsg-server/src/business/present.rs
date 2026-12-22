@@ -248,28 +248,16 @@ fn receive_mode(
         );
         used.extend(reserved.iter().copied());
     }
+    // Foreign/imported ranges and battle-local actors must not advance
+    // the persistent draw counter beyond its reserved interval.
+    let first = 801_000_000_000_000_i64;
+    let end = first + 1_000_000;
     let mut next_id = used
-        .last()
+        .range(first..end)
+        .next_back()
         .copied()
-        .unwrap_or(0)
-        .max(801_000_000_000_000 - 1)
-        .max(counters.get("alloc:card").copied().unwrap_or(0));
-    if battle_ids.is_some() {
-        let first = 801_000_000_000_000;
-        let end = 801_000_001_000_000;
-        let mark = counters.get("alloc:card").copied().unwrap_or(first - 1);
-        ensure!(
-            (first - 1..end).contains(&mark),
-            "invalid shared battle card watermark"
-        );
-        next_id = used
-            .iter()
-            .copied()
-            .filter(|id| (first..end).contains(id))
-            .max()
-            .unwrap_or(first - 1)
-            .max(mark);
-    }
+        .unwrap_or(first - 1)
+        .max(counters.get("alloc:card").copied().unwrap_or(first - 1));
     // Cache immutable source lookups only. Process balances, inventory limits
     // and allocated identities in the original request order.
     let mut limits = None;
@@ -324,14 +312,7 @@ fn receive_mode(
                     "command code capacity exceeded"
                 );
                 for _ in 0..quantity {
-                    let next = rows(tables, "userCommandCode")?
-                        .iter()
-                        .filter_map(|r| r["id"].as_i64())
-                        .max()
-                        .unwrap_or(0)
-                        .max(counters.get("alloc:command-code").copied().unwrap_or(0))
-                        .max(801_000_002_000_000 - 1)
-                        + 1;
+                    let next = super::friend_gacha::next_code(tables, counters)?;
                     counters.insert("alloc:command-code".into(), next);
                     rows_mut(tables, "userCommandCode")?
                         .push(json!({"id":next,"userId":scope,"commandCodeId":id,"status":0,"status2":0,"createdAt":at,"updatedAt":at}));
@@ -370,7 +351,7 @@ fn receive_mode(
                 for _ in 0..quantity {
                     next_id = next_id.checked_add(1).context("card id exhausted")?;
                     ensure!(
-                        battle_ids.is_none() || next_id < 801_000_001_000_000,
+                        (first..end).contains(&next_id),
                         "shared battle card ID range exhausted"
                     );
                     let lv = gift["lv"].as_i64().unwrap_or(1).max(1);

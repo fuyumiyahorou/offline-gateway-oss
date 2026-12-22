@@ -36,8 +36,12 @@ final class AssetSync {
 
     private static void write(File dir, String name, String data) throws IOException {
         Path tmp = new File(dir, UUID.randomUUID() + ".part").toPath();
-        Files.write(tmp, data.getBytes("UTF-8"));
-        Files.move(tmp, new File(dir, name).toPath(), StandardCopyOption.ATOMIC_MOVE);
+        try {
+            Files.write(tmp, data.getBytes("UTF-8"), StandardOpenOption.CREATE_NEW);
+            Files.move(tmp, new File(dir, name).toPath(), StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     private static String read(File file) throws IOException {
@@ -107,33 +111,46 @@ final class AssetSync {
         return changes;
     }
 
+    // Never rename between the exchange, staging and live directories.
+    private static void replace(File src, Path dst, String digest) throws Exception {
+        Files.createDirectories(dst.getParent());
+        Path pending = Files.createTempFile(dst.getParent(), ".incoming-", ".part");
+        try {
+            Files.copy(src.toPath(), pending, StandardCopyOption.REPLACE_EXISTING);
+            if (!hash(pending.toFile()).equals(digest)) throw new IOException("Copy failed");
+            Files.move(pending, dst, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(pending);
+        }
+    }
+
     private void update(Map<String,String> changes, String before) throws Exception {
         File stage = Files.createTempDirectory(app.getFilesDir().toPath(), "asset-").toFile();
         List<String> applied = new ArrayList<>();
-        boolean removable = false;
+        boolean removable = true;
         try {
             for (String key : changes.keySet()) {
                 File dest = new File(live, key);
-                copy(new File(exchange, "delta/" + key), new File(stage, "new/" + key), changes.get(key));
+                if (!hash(new File(exchange, "delta/" + key)).equals(changes.get(key)))
+                    throw new IOException("Invalid delta");
                 if (dest.exists()) copy(dest, new File(stage, "old/" + key), hash(dest));
             }
             for (String key : changes.keySet()) {
                 Path dst = new File(live, key).toPath();
-                Files.createDirectories(dst.getParent());
-                Files.move(new File(stage, "new/" + key).toPath(), dst, StandardCopyOption.ATOMIC_MOVE);
+                replace(new File(exchange, "delta/" + key), dst, changes.get(key));
                 applied.add(key);
             }
             if (!changes().isEmpty()) throw new IOException("Asset verification failed");
             String after = snapshot(false);
             if (!before.equals(after)) throw new IOException("State changed");
             write(exchange, "after.txt", after);
-            removable = true;
         } catch (Exception error) {
+            removable = false;
             Collections.reverse(applied);
             for (String key : applied) {
                 File old = new File(stage, "old/" + key);
                 Path dst = new File(live, key).toPath();
-                if (old.exists()) Files.move(old.toPath(), dst, StandardCopyOption.ATOMIC_MOVE);
+                if (old.exists()) replace(old, dst, hash(old));
                 else Files.delete(dst);
             }
             removable = true;

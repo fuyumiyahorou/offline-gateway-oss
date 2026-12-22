@@ -523,6 +523,7 @@ dependencies = [
  "csv",
  "flate2",
  "lsg-crypto-codec",
+ "lsg-files",
  "lsg-json",
  "regex",
  "rusqlite",
@@ -559,6 +560,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lsg-files"
+version = "0.1.9"
+dependencies = [
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "lsg-json"
 version = "0.1.9"
 dependencies = [
@@ -579,6 +588,7 @@ dependencies = [
  "lsg-assets-master",
  "lsg-config",
  "lsg-crypto-codec",
+ "lsg-files",
  "lsg-json",
  "lsg-store",
  "memmap2",
@@ -601,6 +611,7 @@ version = "0.1.9"
 dependencies = [
  "anyhow",
  "lsg-crypto-codec",
+ "lsg-files",
  "lsg-json",
  "rmp-serde",
  "rusqlite",

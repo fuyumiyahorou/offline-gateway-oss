@@ -94,6 +94,8 @@ pub mod quest_view;
 mod quest_war;
 pub mod servant_quest_growth;
 pub mod servant_voice;
+#[cfg(test)]
+mod small_inventory;
 mod social;
 pub mod starter_story_growth;
 pub mod story_delivery;

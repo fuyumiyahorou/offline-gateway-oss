@@ -8,6 +8,7 @@ fn candidate<'a>(
     gid: i64,
     id: i64,
 ) -> Result<(&'a Value, &'a Value)> {
+    inventory::unique_inventory(tables)?;
     let graph = list(master, "mstGrandGraph")
         .find(|r| r["id"] == gid)
         .context("Grand graph")?;
@@ -143,6 +144,7 @@ pub fn setup(
         let old = list(tables, "userSvtGrand")
             .find(|r| r["grandGraphId"] == gid)
             .cloned();
+        inventory::unique_inventory(tables)?;
         let graph = list(master, "mstGrandGraph")
             .find(|r| r["id"] == gid)
             .context("Grand graph")?;

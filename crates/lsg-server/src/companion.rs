@@ -507,8 +507,10 @@ impl Panel {
                         | "canonical-ja_JP"
                 ));
                 lsg_config::Config::load(&root.join(format!("{mode}.toml")))?;
-                fs::write(root.join("selection.tmp"), mode)?;
-                fs::rename(root.join("selection.tmp"), root.join("selection.txt"))?;
+                let mut selection = tempfile::NamedTempFile::new_in(root)?;
+                selection.write_all(mode.as_bytes())?;
+                selection.as_file().sync_all()?;
+                selection.persist(root.join("selection.txt"))?;
             }
             "note" => {
                 let note = v["text"].as_str().context("note")?.trim();

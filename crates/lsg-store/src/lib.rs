@@ -62,12 +62,8 @@ pub fn readonly(path: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA query_only=ON")?;
     Ok(db)
 }
-fn writable(path: &Path) -> Result<Connection> {
-    ensure!(!path.exists(), "refusing to overwrite database");
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let db = Connection::open(path)?;
+fn writable(path: &tempfile::TempPath) -> Result<Connection> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
     Ok(db)
 }
@@ -138,10 +134,8 @@ pub fn import(source: &Path, hot: &Path, cold: &Path) -> Result<Imported> {
     let cold_parent = cold.parent().context("cold parent")?;
     std::fs::create_dir_all(hot_parent)?;
     std::fs::create_dir_all(cold_parent)?;
-    let hot_stage = tempfile::tempdir_in(hot_parent)?;
-    let cold_stage = tempfile::tempdir_in(cold_parent)?;
-    let hot_tmp = hot_stage.path().join("hot.sqlite");
-    let cold_tmp = cold_stage.path().join("cold.sqlite");
+    let hot_tmp = tempfile::NamedTempFile::new_in(hot_parent)?.into_temp_path();
+    let cold_tmp = tempfile::NamedTempFile::new_in(cold_parent)?.into_temp_path();
     let hot_db = writable(&hot_tmp)?;
     let cold_db = writable(&cold_tmp)?;
     hot_db.execute_batch("BEGIN IMMEDIATE")?;
@@ -199,15 +193,18 @@ pub fn import(source: &Path, hot: &Path, cold: &Path) -> Result<Imported> {
             cold_db.execute_batch(&format!("CREATE TRIGGER {} BEFORE {op} ON {} BEGIN SELECT RAISE(ABORT,'append-only audit'); END",quote(&format!("a23_deny_{op}_{name}")),quote(name)))?;
         }
     }
-    hot_db.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE)")?;
-    cold_db.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE)")?;
+    for db in [&hot_db, &cold_db] {
+        db.execute_batch("COMMIT")?;
+        let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        anyhow::ensure!(busy == 0, "staged database checkpoint busy");
+    }
     let revision: i64 = hot_db.query_row(
         "SELECT CAST(v AS INTEGER) FROM metadata WHERE k='revision'",
         [],
         |r| r.get(0),
     )?;
-    drop(hot_db);
-    drop(cold_db);
+    hot_db.close().map_err(|(_, e)| e)?;
+    cold_db.close().map_err(|(_, e)| e)?;
     for path in [&hot_tmp, &cold_tmp] {
         std::fs::OpenOptions::new()
             .read(true)
@@ -215,18 +212,15 @@ pub fn import(source: &Path, hot: &Path, cold: &Path) -> Result<Imported> {
             .open(path)?
             .sync_all()?;
     }
-    // Android app storage can deny hard links. tempfile uses a no-replace
-    // rename on supported Android filesystems. Only guard files we created,
-    // so a failed second move or marker write unwinds this attempt alone.
-    let publish = |source: &Path, dest: &Path| -> Result<tempfile::TempPath> {
-        tempfile::TempPath::try_from_path(source)?
-            .persist_noclobber(dest)
+    // Only guard files published by this attempt.
+    let publish = |source: tempfile::TempPath, dest: &Path| -> Result<tempfile::TempPath> {
+        lsg_files::publish(source, dest)
             .with_context(|| format!("publish database {}", dest.display()))?;
         Ok(tempfile::TempPath::try_from_path(dest)?)
     };
     let hot_bytes = std::fs::metadata(&hot_tmp)?.len();
-    let mut hot_guard = publish(&hot_tmp, hot)?;
-    let mut cold_guard = publish(&cold_tmp, cold)?;
+    let mut hot_guard = publish(hot_tmp, hot)?;
+    let mut cold_guard = publish(cold_tmp, cold)?;
     let complete = hot.with_extension("complete.json");
     let marker = if hot.file_name() == cold.file_name()
         && cold.parent().and_then(Path::file_name) == Some("audit".as_ref())
@@ -240,7 +234,7 @@ pub fn import(source: &Path, hot: &Path, cold: &Path) -> Result<Imported> {
     use std::io::Write;
     file.write_all(&serde_json::to_vec(&marker)?)?;
     file.as_file().sync_all()?;
-    file.persist_noclobber(complete)
+    lsg_files::publish(file.into_temp_path(), &complete)
         .context("publish account completion marker")?;
     hot_guard.disable_cleanup(true);
     cold_guard.disable_cleanup(true);
@@ -612,7 +606,7 @@ pub fn bookmark(hot: &Path, dest: &Path) -> Result<Bookmark> {
         flushed?;
         hashed
     })?;
-    tmp.persist_noclobber(dest)?;
+    lsg_files::publish(tmp.into_temp_path(), dest)?;
     Ok(Bookmark {
         seconds: start.elapsed().as_secs_f64(),
         bytes,

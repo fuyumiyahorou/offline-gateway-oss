@@ -504,6 +504,7 @@ pub(super) fn validate_event_carrier(
     allow_empty: bool,
     infinite: bool,
 ) -> Result<Value> {
+    inventory::unique_inventory(tables)?;
     let old = rows(tables, "userDeck")?
         .iter()
         .find(|r| r["id"] == incoming["id"])
@@ -562,6 +563,10 @@ pub(super) fn validate_event_carrier(
         let follower = slot["isFollowerSvt"]
             .as_bool()
             .context("support placeholder flag")?;
+        ensure!(
+            refs.iter().all(|r| r.as_i64().is_some_and(|v| v >= 0)),
+            "invalid equipment instance"
+        );
         let equipped: Vec<_> = refs
             .iter()
             .filter_map(Value::as_i64)
@@ -586,6 +591,10 @@ pub(super) fn validate_event_carrier(
                 .iter()
                 .find(|r| r["id"] == id)
                 .context("formation ownership")?;
+            ensure!(
+                owned["userId"] == tables["userGame"][0]["userId"],
+                "foreign formation card"
+            );
             let def = rows(master, "mstSvt")?
                 .iter()
                 .find(|r| r["id"] == owned["svtId"])
@@ -641,6 +650,7 @@ fn support_setup(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -
         tables["battle"].as_array().is_none_or(Vec::is_empty),
         "support edits require idle account"
     );
+    inventory::unique_inventory(tables)?;
     let deck = number(fields, "supportDeckId")?;
     ensure!((1..=10).contains(&deck), "invalid support deck");
     let scope = tables["userGame"][0]["userId"].clone();

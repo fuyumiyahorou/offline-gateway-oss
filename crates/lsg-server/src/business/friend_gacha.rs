@@ -28,6 +28,29 @@ fn common(master: &Value, tables: &Value, id: i64) -> Result<bool> {
     }
     Ok(groups.values().any(|g| g.iter().all(|v| *v)))
 }
+pub(super) fn next_code(tables: &Value, counters: &BTreeMap<String, i64>) -> Result<i64> {
+    let first = 801000002000000_i64;
+    let end = first + 1000000;
+    let id = list(tables, "userCommandCode")
+        .filter_map(|r| r["id"].as_i64())
+        .filter(|i| *i >= first && *i < end)
+        .max()
+        .unwrap_or(first - 1)
+        .max(
+            counters
+                .get("alloc:command-code")
+                .copied()
+                .unwrap_or(first - 1),
+        )
+        .checked_add(1)
+        .context("code ID overflow")?;
+    ensure!(
+        (first..end).contains(&id),
+        "command-code allocator exhausted"
+    );
+    Ok(id)
+}
+
 pub fn draw(
     master: &Value,
     catalog: &summon_rules::Catalog,
@@ -163,21 +186,7 @@ pub fn draw(
             .context("FP weight exhausted")?;
         let sid = entry.object_id;
         let (instance_id, kind, first, coins) = if entry.category.starts_with("code") {
-            let first = 801000002000000_i64;
-            let end = first + 1000000;
-            let id = list(tables, "userCommandCode")
-                .filter_map(|r| r["id"].as_i64())
-                .filter(|i| *i >= first && *i < end)
-                .max()
-                .unwrap_or(first - 1)
-                .max(
-                    counters
-                        .get("alloc:command-code")
-                        .copied()
-                        .unwrap_or(first - 1),
-                )
-                + 1;
-            ensure!(id < end, "command-code allocator exhausted");
+            let id = next_code(tables, counters)?;
             counters.insert("alloc:command-code".into(), id);
             rows_mut(tables, "userCommandCode")?
                 .push(json!({"commandCodeId":sid,"id":id,"userId":scope,"status":0,"status2":0,"createdAt":at,"updatedAt":at}));

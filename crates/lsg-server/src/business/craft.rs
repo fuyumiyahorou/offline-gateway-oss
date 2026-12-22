@@ -36,6 +36,7 @@ pub fn combine(
     at: i64,
     roll: u64,
 ) -> Result<Value> {
+    inventory::unique_inventory(tables)?;
     ensure!(!list(tables, "battle").any(|_| true), "active battle");
     let id = number(fields, "baseUserSvtId")?;
     let ids = array_field(fields, "materialUserSvtIds")?
@@ -82,6 +83,11 @@ pub fn combine(
             card["userId"] == before["userId"] && card["status"] == 0,
             "locked or foreign craft material"
         );
+        ensure!(
+            card.get("status2").is_none_or(|v| *v == 0),
+            "protected craft material"
+        );
+        inventory::unassigned(tables, *ident)?;
         inspect(master, card)?;
         let source = def(master, &card["svtId"])?;
         let exp = n(
@@ -193,7 +199,7 @@ pub fn combine(
     if changed {
         collection["updatedAt"] = json!(at);
     }
-    equipment(master, tables, &target, &consumed, at)?;
+    equipment(master, tables, &target, at)?;
     let cards = rows_mut(tables, "userSvt")?;
     cards.retain(|r| !r["id"].as_i64().is_some_and(|id| consumed.contains(&id)));
     *cards
@@ -207,58 +213,18 @@ pub fn combine(
         json!({"successResult":success,"normalExp":base_exp*success,"addTotalExp":inherited_exp,"returnedQp":unit*returned.len() as i64,"returnedUserSvtIds":returned}),
     )
 }
-fn equipment(
-    master: &Value,
-    tables: &mut Value,
-    target: &Value,
-    consumed: &BTreeSet<i64>,
-    at: i64,
-) -> Result<()> {
-    for table in ["userDeck", "userEventDeck"] {
-        for deck in rows_mut(tables, table)? {
-            inventory::validate_wave_links(&deck["deckInfo"])?;
-            if let Some(slots) = deck["deckInfo"]["svts"].as_array_mut() {
-                for slot in slots {
-                    ensure!(
-                        !slot["userSvtId"]
-                            .as_i64()
-                            .is_some_and(|v| consumed.contains(&v)),
-                        "craft used as party actor"
-                    );
-                    let Some(equips) = slot["userSvtEquipIds"].as_array() else {
-                        continue;
-                    };
-                    let positions: Vec<_> = equips
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, v)| v.as_i64().is_some_and(|v| consumed.contains(&v)))
-                        .map(|(i, _)| i)
-                        .collect();
-                    for i in positions {
-                        slot["userSvtEquipIds"][i] = json!(0);
-                        if slot["svtEquipIds"].as_array().is_some_and(|a| i < a.len()) {
-                            slot["svtEquipIds"][i] = json!(0);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for row in rows_mut(tables, "userSvt")? {
-        if row["equipTargetId1"]
-            .as_i64()
-            .is_some_and(|v| consumed.contains(&v))
-        {
-            row["equipTargetId1"] = json!(0);
-        }
-    }
-    let empty = json!({"addSkills":[],"atk":0,"exp":0,"hp":0,"limitCount":0,"lv":0,"skillId1":0,"skillId2":0,"skillId3":0,"skillLv1":0,"skillLv2":0,"skillLv3":0,"svtId":0,"updatedAt":0,"userId":0,"userSvtId":0});
+fn equipment(master: &Value, tables: &mut Value, target: &Value, at: i64) -> Result<()> {
     let skills = [1, 2, 3].map(|i| {
         support_projection::selected(master, "mstSvtSkill", target, tables, at, i)
             .map_or(json!(0), |r| r["skillId"].clone())
     });
-    for table in ["userSvtLeader", "userSvtGrand"] {
-        for row in rows_mut(tables, table)? {
+    for table in ["userSvtLeader", "userSvtGrand", "userRecommendSupport"] {
+        for parent in rows_mut(tables, table)? {
+            let row = if table == "userRecommendSupport" {
+                &mut parent["userSvtLeaderInfo"]
+            } else {
+                parent
+            };
             let mut changed = false;
             for field in ["equipTarget1", "equipTarget2", "equipTarget3"] {
                 let Some(equip) = row.get_mut(field) else {
@@ -267,13 +233,7 @@ fn equipment(
                 if !equip.is_object() {
                     continue;
                 }
-                if equip["userSvtId"]
-                    .as_i64()
-                    .is_some_and(|v| consumed.contains(&v))
-                {
-                    *equip = empty.clone();
-                    changed = true;
-                } else if equip["userSvtId"] == target["id"] {
+                if equip["userSvtId"] == target["id"] {
                     ensure!(
                         equip["svtId"] == target["svtId"] && equip["userId"] == target["userId"],
                         "craft cache identity"

@@ -22,10 +22,38 @@ fn integer(row: &Value, key: &str) -> Result<i64> {
         .as_i64()
         .with_context(|| format!("inventory integer {key}"))
 }
+// Actor and equipment instances share one inventory. Command codes,
+// definitions and formation positions each have their own namespace.
+pub(super) fn unique_inventory(tables: &Value) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for row in training::list(tables, "userSvt").chain(training::list(tables, "userSvtStorage")) {
+        let id = integer(row, "id")?;
+        ensure!(id > 0 && seen.insert(id), "ambiguous inventory instance");
+    }
+    Ok(())
+}
+
+pub(super) fn unique_codes(tables: &Value) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for row in training::list(tables, "userCommandCode") {
+        let id = integer(row, "id")?;
+        ensure!(id > 0 && seen.insert(id), "ambiguous command code instance");
+    }
+    Ok(())
+}
+
 fn nested_reference(value: &Value, id: i64) -> bool {
     match value {
         Value::Object(o) => {
-            o.get("userSvtId").is_some_and(|v| *v == id)
+            [
+                "userSvtId",
+                "userSvtEquipId",
+                "equipTargetId1",
+                "equipTargetId2",
+                "equipTargetId3",
+            ]
+            .iter()
+            .any(|k| o.get(k).is_some_and(|v| *v == id))
                 || o.values().any(|v| nested_reference(v, id))
         }
         Value::Array(a) => a.iter().any(|v| nested_reference(v, id)),
@@ -72,8 +100,15 @@ pub fn unassigned(tables: &Value, id: i64) -> Result<()> {
             let info = &deck["deckInfo"];
             validate_wave_links(info)?;
             for entry in info["svts"].as_array().into_iter().flatten() {
+                // Guest instance numbers are owned by a different account.
+                if entry["isFollowerSvt"] == true
+                    || entry["npcFollowerSvtId"].as_i64().is_some_and(|v| v > 0)
+                {
+                    continue;
+                }
                 ensure!(
                     entry["userSvtId"] != id
+                        && entry["userSvtEquipId"] != id
                         && !entry["userSvtEquipIds"]
                             .as_array()
                             .is_some_and(|a| a.contains(&json!(id))),
@@ -89,11 +124,13 @@ pub fn unassigned(tables: &Value, id: i64) -> Result<()> {
         );
     }
     ensure!(
-        !tables["userSvt"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|r| r["equipTargetId1"] == id),
+        !tables["userSvt"].as_array().into_iter().flatten().any(|r| [
+            "equipTargetId1",
+            "equipTargetId2",
+            "equipTargetId3"
+        ]
+        .iter()
+        .any(|k| r[*k] == id)),
         "equipped craft essence"
     );
     Ok(())
@@ -143,6 +180,7 @@ fn selection(fields: &Fields, name: &str, maximum: usize, packets: bool) -> Resu
 }
 pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields) -> Result<Value> {
     idle(tables)?;
+    unique_inventory(tables)?;
     let ids = selection(fields, "userSvtIds", 16384, false)?;
     ensure!(!ids.is_empty(), "empty storage selection");
     let takeout = path == "/storage/takeout";
@@ -239,8 +277,12 @@ pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields)
 }
 pub fn sell(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
     idle(tables)?;
+    unique_inventory(tables)?;
     let cards = selection(fields, "sellData", 99, true)?;
     let codes = selection(fields, "sellCommandCode", 99, true)?;
+    if !codes.is_empty() {
+        unique_codes(tables)?;
+    }
     ensure!(!cards.is_empty() || !codes.is_empty(), "empty sale");
     let scope = &tables["userGame"][0]["userId"];
     let mut gains = [0_i64; 3];
