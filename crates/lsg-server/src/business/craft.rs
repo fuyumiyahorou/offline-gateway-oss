@@ -216,16 +216,7 @@ fn equipment(
 ) -> Result<()> {
     for table in ["userDeck", "userEventDeck"] {
         for deck in rows_mut(tables, table)? {
-            if let Some(waves) = deck["deckInfo"]["waveSvts"].as_array() {
-                for wave in waves {
-                    ensure!(
-                        !wave["uniqueIds"].as_array().is_some_and(|a| a
-                            .iter()
-                            .any(|v| v.as_i64().is_some_and(|v| consumed.contains(&v)))),
-                        "craft material used as wave actor"
-                    );
-                }
-            }
+            inventory::validate_wave_links(&deck["deckInfo"])?;
             if let Some(slots) = deck["deckInfo"]["svts"].as_array_mut() {
                 for slot in slots {
                     ensure!(

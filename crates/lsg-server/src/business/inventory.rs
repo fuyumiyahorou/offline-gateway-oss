@@ -32,23 +32,45 @@ fn nested_reference(value: &Value, id: i64) -> bool {
         _ => false,
     }
 }
+// Wave links are local slot numbers, not owned card instances. Actual
+// actor and equipment references are checked on the slots themselves.
+pub(super) fn validate_wave_links(info: &Value) -> Result<()> {
+    for wave in info["waveSvts"].as_array().into_iter().flatten() {
+        let o = wave.as_object().context("wave schema")?;
+        ensure!(
+            o.len() == 2 && o.contains_key("wave") && o.contains_key("uniqueIds"),
+            "unknown wave schema"
+        );
+        for link in rows(wave, "uniqueIds")? {
+            ensure!(
+                link.as_i64().is_some_and(|v| v > 0)
+                    && rows(info, "svts")?.iter().any(|slot| slot["id"] == *link),
+                "unresolved wave slot"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn wave_slot_numbers_do_not_reserve_inventory_ids() -> Result<()> {
+    let mut t = json!({"userEventDeck":[{"deckInfo":{
+        "waveSvts":[{"wave":1,"uniqueIds":[7]}],
+        "svts":[{"id":7,"userSvtId":101,"userSvtEquipIds":[202]}]
+    }}]});
+    unassigned(&t, 7)?;
+    assert!(unassigned(&t, 101).is_err());
+    assert!(unassigned(&t, 202).is_err());
+    t["userEventDeck"][0]["deckInfo"]["waveSvts"][0]["uniqueIds"][0] = json!(8);
+    assert!(unassigned(&t, 7).is_err());
+    Ok(())
+}
+
 pub fn unassigned(tables: &Value, id: i64) -> Result<()> {
     for name in ["userDeck", "userEventDeck"] {
         for deck in tables[name].as_array().into_iter().flatten() {
             let info = &deck["deckInfo"];
-            for wave in info["waveSvts"].as_array().into_iter().flatten() {
-                let o = wave.as_object().context("wave schema")?;
-                ensure!(
-                    o.len() == 2 && o.contains_key("wave") && o.contains_key("uniqueIds"),
-                    "unknown wave schema"
-                );
-                let ids = wave["uniqueIds"].as_array().context("wave identities")?;
-                ensure!(
-                    ids.iter().all(|v| v.as_i64().is_some()),
-                    "wave identity type"
-                );
-                ensure!(!ids.contains(&json!(id)), "card assigned to wave party");
-            }
+            validate_wave_links(info)?;
             for entry in info["svts"].as_array().into_iter().flatten() {
                 ensure!(
                     entry["userSvtId"] != id

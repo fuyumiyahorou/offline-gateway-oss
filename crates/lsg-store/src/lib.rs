@@ -215,9 +215,18 @@ pub fn import(source: &Path, hot: &Path, cold: &Path) -> Result<Imported> {
             .open(path)?
             .sync_all()?;
     }
-    // Hard-link publication is atomic and refuses an existing destination; staging is same-volume.
-    std::fs::hard_link(&hot_tmp, hot)?;
-    std::fs::hard_link(&cold_tmp, cold)?;
+    // Android app storage can deny hard links. tempfile uses a no-replace
+    // rename on supported Android filesystems. Only guard files we created,
+    // so a failed second move or marker write unwinds this attempt alone.
+    let publish = |source: &Path, dest: &Path| -> Result<tempfile::TempPath> {
+        tempfile::TempPath::try_from_path(source)?
+            .persist_noclobber(dest)
+            .with_context(|| format!("publish database {}", dest.display()))?;
+        Ok(tempfile::TempPath::try_from_path(dest)?)
+    };
+    let hot_bytes = std::fs::metadata(&hot_tmp)?.len();
+    let mut hot_guard = publish(&hot_tmp, hot)?;
+    let mut cold_guard = publish(&cold_tmp, cold)?;
     let complete = hot.with_extension("complete.json");
     let marker = if hot.file_name() == cold.file_name()
         && cold.parent().and_then(Path::file_name) == Some("audit".as_ref())
@@ -231,10 +240,13 @@ pub fn import(source: &Path, hot: &Path, cold: &Path) -> Result<Imported> {
     use std::io::Write;
     file.write_all(&serde_json::to_vec(&marker)?)?;
     file.as_file().sync_all()?;
-    file.persist_noclobber(complete)?;
+    file.persist_noclobber(complete)
+        .context("publish account completion marker")?;
+    hot_guard.disable_cleanup(true);
+    cold_guard.disable_cleanup(true);
     Ok(Imported {
         revision,
-        hot_bytes: std::fs::metadata(hot)?.len(),
+        hot_bytes,
         cold_rows,
         seconds: start.elapsed().as_secs_f64(),
     })
@@ -736,6 +748,26 @@ pub fn flush_audit(hot: &mut Connection, cold: &mut Connection) -> Result<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registration_rolls_back_on_marker_collision_and_can_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let hot = dir.path().join("saves/account.sqlite");
+        let cold = dir.path().join("audit/account.sqlite");
+        let marker = hot.with_extension("complete.json");
+        std::fs::create_dir_all(hot.parent().unwrap())?;
+        std::fs::write(&marker, b"existing")?;
+        let tables = json!({"sample":[{"id":1}]});
+        assert!(create_account(&hot, &cold, &tables).is_err());
+        assert_eq!(std::fs::read(&marker)?, b"existing");
+        assert!(!hot.exists() && !cold.exists());
+        std::fs::remove_file(marker)?;
+        create_account(&hot, &cold, &tables)?;
+        assert!(create_account(&hot, &cold, &json!({})).is_err());
+        let (db, _) = open_pair(&hot, &cold)?;
+        assert_eq!(state(&db)?, tables);
+        Ok(())
+    }
+
     #[test]
     fn backup_cell_verification_detects_type_value_and_row_changes() -> Result<()> {
         let source = Connection::open_in_memory()?;
