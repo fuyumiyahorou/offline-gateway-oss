@@ -51,6 +51,7 @@ mod class_board;
 mod client_info;
 mod client_read_contracts;
 pub mod client_route_parity;
+mod collection;
 pub mod command_spells;
 mod commands;
 mod costume;
@@ -919,6 +920,9 @@ impl Gateway {
         };
         let mut meta = BTreeMap::new();
         let mut counters = slot.counters.clone();
+        if matches!(path, "/login/top" | "/home/top") {
+            collection::repair(&mut next)?;
+        }
         let active_pickups = if let Some(catalog) = &self.summon_catalog
             && matches!(path, "/login/top" | "/home/top" | "/gacha/draw")
         {

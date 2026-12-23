@@ -116,6 +116,7 @@ pub fn packet(nid: Option<&str>, mut success: Value, mut tables: Value, at: i64)
         .into_iter()
         .flatten()
     {
+        collection::project(row)?;
         for key in [
             "friendship",
             "friendshipRank",
@@ -207,6 +208,22 @@ pub fn packet(nid: Option<&str>, mut success: Value, mut tables: Value, at: i64)
         json!({"response":response,"cache":{"updated":{},"deleted":{},"serverTime":at}});
     packet["cache"]["replaced"] = tables;
     Ok(packet)
+}
+
+#[test]
+fn collection_packet_does_not_promote_encounters_or_count_twice() -> Result<()> {
+    let t = json!({"userSvtCollection":[{"svtId":11,"maxLv":5,"status":0},{"svtId":12,"maxLv":0,"status":1},{"svtId":13,"maxLv":0,"status":0,"costumeIds":[-1]}]});
+    for nid in ["login", "gacha_draw"] {
+        let p = packet(Some(nid), json!({}), t.clone(), 1)?;
+        let c = &p["cache"]["replaced"]["userSvtCollection"];
+        for (i, status, count) in [(0, 2, 1), (1, 1, 0), (2, 0, 0)] {
+            assert_eq!(c[i]["status"], status);
+            assert_eq!(c[i]["getNum"], count);
+            assert_eq!(c[i]["totalGetNum"], count);
+        }
+    }
+    assert_eq!(t["userSvtCollection"][0]["status"], 0);
+    Ok(())
 }
 
 #[test]

@@ -279,30 +279,7 @@ pub fn draw(
             .as_object_mut()
             .context("summoned card")?
             .remove("updatedAt");
-        let is_new = !list(tables, "userSvtCollection").any(|r| r["svtId"] == card.id);
-        if is_new {
-            rows_mut(tables,"userSvtCollection")?.push(json!({"svtId":card.id,"maxLv":1,"maxLimitCount":0,"maxHp":instance["hp"],"maxAtk":instance["atk"],"userId":scope,"createdAt":at,"updatedAt":at}));
-        }
-        let collection = rows_mut(tables, "userSvtCollection")?
-            .iter_mut()
-            .find(|r| r["svtId"] == card.id)
-            .context("summon collection")?;
-        let mut changed = account::complete_summon_collection(collection)?;
-        for (maximum, field) in [
-            ("maxLv", "lv"),
-            ("maxHp", "hp"),
-            ("maxAtk", "atk"),
-            ("maxLimitCount", "limitCount"),
-        ] {
-            let value = n(collection, maximum)?.max(n(&instance, field)?);
-            if collection[maximum] != value {
-                collection[maximum] = json!(value);
-                changed = true;
-            }
-        }
-        if changed {
-            collection["updatedAt"] = json!(at);
-        }
+        let is_new = collection::card(tables, &instance, at)?;
         rows_mut(tables, "userSvt")?.push(instance);
         let mut coins = 0;
         if kind == 1 {

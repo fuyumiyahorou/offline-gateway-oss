@@ -35,9 +35,7 @@ fn held(t: &Value, scope: i64, sid: i64) -> bool {
         .as_array()
         .into_iter()
         .flatten()
-        .any(|r| {
-            r["svtId"] == sid && (r["status"] == 2 || r["maxLv"].as_i64().is_some_and(|v| v > 0))
-        })
+        .any(|r| r["svtId"] == sid && collection::acquired(r))
         || t["userPresentBox"]
             .as_array()
             .into_iter()

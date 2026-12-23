@@ -108,6 +108,8 @@ fn acquire(m: &Value) -> Result<Value> {
         tickets.next().context("draw count")
     })?;
     assert_eq!(rows(&drawn, "gachaInfos")?.len(), 21);
+    assert_eq!(t["userCommandCodeCollection"][0]["getNum"], 1);
+    assert_eq!(t["userCommandCodeCollection"][0]["status"], 2);
     // A completed draw-count mission awards a second copy of each type.
     let gifts: Vec<_> = (1..=21)
         .map(|i| json!({"type":if i==21 {11}else{1},"objectId":if i==21{1}else{i},"num":1}))
@@ -141,6 +143,13 @@ fn acquire(m: &Value) -> Result<Value> {
     )?;
     assert!(rows(&t, "userPresentBox")?.is_empty());
     assert_eq!(rows(&t, "userSvt")?.len(), 50);
+    assert_eq!(t["userCommandCodeCollection"][0]["getNum"], 2);
+    assert_eq!(rows(&t, "userSvtCollection")?.len(), 10);
+    for row in rows(&t, "userSvtCollection")? {
+        assert_eq!(row["status"], 2);
+        assert_eq!(row["getNum"], 3);
+        assert_eq!(row["totalGetNum"], 3);
+    }
     assert_eq!(rows(&t, "userCommandCode")?.len(), 2);
     assert!(rows(&t, "userQuest")?.is_empty());
     t["userGame"][0]["qp"] = json!(1000);

@@ -138,9 +138,10 @@ pub fn normalize_capacity(master: &Value, tables: &mut Value) -> Result<()> {
 }
 /// Older quartz and FP draws stored only collection maxima. Never infer a
 /// missing rank from partially populated progress.
-pub(super) fn complete_summon_collection(row: &mut Value) -> Result<bool> {
+pub(super) fn complete_summon_collection(row: &mut Value) -> Result<()> {
+    collection::project(row)?;
     let fields = row.as_object_mut().context("summon collection object")?;
-    let count = fields.len();
+
     let bond = ["friendship", "friendshipRank", "friendshipExceedCount"];
     ensure!(
         bond.iter().all(|k| !fields.contains_key(k))
@@ -154,7 +155,6 @@ pub(super) fn complete_summon_collection(row: &mut Value) -> Result<bool> {
         "maxAdjustAtk",
         "svtCommonFlag",
         "flag",
-        "status",
         "voicePlayed",
         "voicePlayed2",
     ]) {
@@ -172,20 +172,22 @@ pub(super) fn complete_summon_collection(row: &mut Value) -> Result<bool> {
             fields.insert(key.into(), json!([]));
         }
     }
-    Ok(fields.len() != count)
+    Ok(())
 }
 
 #[test]
 fn summon_collection_preserves_bond_progress() -> Result<()> {
     let mut row = json!({"svtId":1001400,"maxLv":1});
-    assert!(complete_summon_collection(&mut row)?);
+    complete_summon_collection(&mut row)?;
+    assert_eq!(row["status"], 2);
+    assert_eq!(row["getNum"], 1);
     for key in ["friendship", "friendshipRank", "friendshipExceedCount"] {
         assert_eq!(row[key], 0);
     }
     row["friendship"] = json!(300);
     row["friendshipRank"] = json!(1);
     let before = row.clone();
-    assert!(!complete_summon_collection(&mut row)?);
+    complete_summon_collection(&mut row)?;
     assert_eq!(row, before);
     assert!(complete_summon_collection(&mut json!({"friendship":300})).is_err());
     Ok(())
@@ -249,7 +251,7 @@ pub fn signup(master: &Value, tables: &mut Value, at: i64) -> Result<()> {
         .iter()
         .find(|r| r["svtId"] == 800100 && r["limitCount"] == 0)
         .context("Starter limit")?;
-    tables["userSvtCollection"] = json!([{"userId":scope,"svtId":800100,"maxLv":1,"maxLimitCount":0,"maxHp":limit["hpBase"],"maxAtk":limit["atkBase"],"maxAdjustHp":0,"maxAdjustAtk":0,"skillLv1":1,"skillLv2":1,"skillLv3":1,"treasureDeviceLv1":0,"svtCommonFlag":0,"friendship":0,"friendshipRank":0,"friendshipExceedCount":0,"flag":0,"status":0,"voicePlayed":0,"voicePlayed2":0,"tdPlayed":[],"costumeIds":[],"releasedCostumeIds":[],"getNum":1,"totalGetNum":1,"createdAt":at,"updatedAt":at}]);
+    tables["userSvtCollection"] = json!([{"userId":scope,"svtId":800100,"maxLv":1,"maxLimitCount":0,"maxHp":limit["hpBase"],"maxAtk":limit["atkBase"],"maxAdjustHp":0,"maxAdjustAtk":0,"skillLv1":1,"skillLv2":1,"skillLv3":1,"treasureDeviceLv1":0,"svtCommonFlag":0,"friendship":0,"friendshipRank":0,"friendshipExceedCount":0,"flag":0,"status":2,"voicePlayed":0,"voicePlayed2":0,"tdPlayed":[],"costumeIds":[],"releasedCostumeIds":[],"getNum":1,"totalGetNum":1,"createdAt":at,"updatedAt":at}]);
     tables["userEquip"] = json!([{"id":1,"userId":scope,"equipId":constant(master,"FIRST_EQUIP_ID")?,"lv":1,"exp":0,"skillLv1":1,"skillLv2":1,"skillLv3":1,"createdAt":at,"updatedAt":at}]);
     let slots:Vec<_>=(1..=6).map(|i|json!({"id":i,"initPos":i,"userSvtId":if i==1 {1}else{0},"svtId":0,"userSvtEquipIds":[],"svtEquipIds":[],"isFollowerSvt":i==4,"npcFollowerSvtId":0,"followerType":-1,"equipTarget2SkillChange":0})).collect();
     tables["userDeck"] = json!([{"id":1,"userId":scope,"deckNo":1,"name":"PARTY I","cost":0,"deckInfo":{"userEquipId":1,"svts":slots,"waveSvts":[]}}]);

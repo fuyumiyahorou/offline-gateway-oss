@@ -141,6 +141,7 @@ pub fn committed(
         "userGame",
         "userSvtCollection",
         "userSvt",
+        "userSvtStorage",
         "userQuest",
         "userClassBoardSquare",
         "userSvtGrand",

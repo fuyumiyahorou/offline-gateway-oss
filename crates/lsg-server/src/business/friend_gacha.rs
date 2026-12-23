@@ -190,19 +190,7 @@ pub fn draw(
             counters.insert("alloc:command-code".into(), id);
             rows_mut(tables, "userCommandCode")?
                 .push(json!({"commandCodeId":sid,"id":id,"userId":scope,"status":0,"status2":0,"createdAt":at,"updatedAt":at}));
-            let collection = rows_mut(tables, "userCommandCodeCollection")?;
-            let first = !collection
-                .iter()
-                .any(|r| r["commandCodeId"] == sid && r["status"] == 2);
-            if !collection.iter().any(|r| r["commandCodeId"] == sid) {
-                collection.push(json!({"userId":scope,"commandCodeId":sid,"status":2,"getNum":0,"createdAt":at,"updatedAt":at}));
-            } else if let Some(row) = collection
-                .iter_mut()
-                .find(|r| r["commandCodeId"] == sid && r["status"] != 2)
-            {
-                row["status"] = json!(2);
-                row["updatedAt"] = json!(at);
-            }
+            let first = collection::code(tables, sid, at)?;
             (id, 11, first, 0)
         } else {
             let kind = n(def(master, &json!(sid))?, "type")?;
@@ -223,34 +211,7 @@ pub fn draw(
                     instance[field] = json!(0);
                 }
             }
-            let collectible = matches!(kind, 1 | 6);
-            let first =
-                collectible && !list(tables, "userSvtCollection").any(|r| r["svtId"] == sid);
-            if first {
-                rows_mut(tables,"userSvtCollection")?.push(json!({"svtId":sid,"maxLv":1,"maxLimitCount":0,"maxHp":instance["hp"],"maxAtk":instance["atk"],"userId":scope,"createdAt":at,"updatedAt":at}));
-            }
-            if collectible {
-                let row = rows_mut(tables, "userSvtCollection")?
-                    .iter_mut()
-                    .find(|r| r["svtId"] == sid)
-                    .context("FP collection")?;
-                let mut changed = account::complete_summon_collection(row)?;
-                for (maximum, field) in [
-                    ("maxLv", "lv"),
-                    ("maxHp", "hp"),
-                    ("maxAtk", "atk"),
-                    ("maxLimitCount", "limitCount"),
-                ] {
-                    let value = n(row, maximum)?.max(n(&instance, field)?);
-                    if row[maximum] != value {
-                        row[maximum] = json!(value);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    row["updatedAt"] = json!(at);
-                }
-            }
+            let first = matches!(kind, 1 | 2 | 6) && collection::card(tables, &instance, at)?;
             rows_mut(tables, "userSvt")?.push(instance);
             let mut coins = 0;
             if kind == 1 {

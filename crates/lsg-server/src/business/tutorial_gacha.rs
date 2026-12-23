@@ -97,10 +97,7 @@ pub fn draw(
             .and_then(Value::as_i64)
             .context("tutorial member ticket")?;
         let instance = account::card(master, scope.clone(), sid, id, at)?;
-        let first = !list(tables, "userSvtCollection").any(|r| r["svtId"] == sid);
-        if first {
-            rows_mut(tables,"userSvtCollection")?.push(json!({"userId":scope,"svtId":sid,"maxLv":1,"maxLimitCount":0,"maxHp":instance["hp"],"maxAtk":instance["atk"],"maxAdjustHp":0,"maxAdjustAtk":0,"skillLv1":1,"skillLv2":1,"skillLv3":1,"treasureDeviceLv1":1,"svtCommonFlag":0,"friendship":0,"friendshipRank":0,"friendshipExceedCount":0,"flag":0,"status":0,"voicePlayed":0,"voicePlayed2":0,"tdPlayed":[],"costumeIds":[],"createdAt":at,"updatedAt":at}));
-        }
+        let first = collection::card(tables, &instance, at)?;
         rows_mut(tables, "userSvt")?.push(instance);
         let kind = n(super::training::def(master, &json!(sid))?, "type")?;
         infos.push(json!({"isNew":first,"userSvtId":id,"type":kind,"objectId":sid,"num":1,"limitCount":0,"sellQp":0,"sellMana":0,"svtCoinNum":0}));

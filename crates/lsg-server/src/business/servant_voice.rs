@@ -28,6 +28,10 @@ fn or(v: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
     }
     if unknown { None } else { Some(false) }
 }
+pub(super) fn obtained(tables: &Value, scope: i64, sid: i64) -> bool {
+    list(tables, "userSvtCollection")
+        .any(|r| n(r, "userId") == scope && n(r, "svtId") == sid && n(r, "status") == 2)
+}
 struct Rights<'a> {
     raw: &'a Value,
     tables: &'a Value,
@@ -90,8 +94,9 @@ impl Rights<'_> {
                 list(self.raw, "mstSvtGroup")
                     .filter(|r| n(r, "id") == target)
                     .any(|g| {
-                        list(self.tables, "userSvtCollection")
-                            .any(|r| r["svtId"] == g["svtId"] && n(r, "status") == 2)
+                        g["svtId"]
+                            .as_i64()
+                            .is_some_and(|id| obtained(self.tables, self.scope, id))
                     }),
             ),
             40 | 41 => {
@@ -484,10 +489,7 @@ pub fn apply(raw: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Resul
             sid > 0 && value > 0 && value < 1_i64 << 31,
             "positive voice flag"
         );
-        ensure!(
-            list(tables, "userSvtCollection").any(|r| n(r, "svtId") == sid && n(r, "status") == 2),
-            "voice subject obtained"
-        );
+        ensure!(obtained(tables, scope, sid), "voice subject obtained");
         ensure!(
             rights.playable(sid, value, at)?,
             "no proven playable source"
@@ -613,6 +615,27 @@ mod tests {
         assert_eq!(and([Some(true), None]), None);
         assert_eq!(or([Some(false), None]), None);
         assert_eq!(and([None, Some(false)]), Some(false));
+    }
+    #[test]
+    fn collection_voice_ownership_requires_the_correct_account() -> Result<()> {
+        let raw = json!({"mstSvtGroup":[{"id":8,"svtId":10}]});
+        let mut tables = json!({"userGame":[{"userId":1}],"userSvtCollection":[{"userId":1,"svtId":10,"status":0,"maxLv":2,"maxLimitCount":1,"friendshipRank":3}]});
+        for expected in [false, true] {
+            if expected {
+                collection::repair(&mut tables)?;
+            }
+            let rights = Rights {
+                raw: &raw,
+                tables: &tables,
+                scope: 1,
+            };
+            assert_eq!(rights.scalar(8, 10, 1, &[])?, Some(expected));
+            assert_eq!(rights.scalar(10, 8, 1, &[])?, Some(expected));
+            assert_eq!(rights.scalar(7, 10, 2, &[])?, Some(false));
+            assert_eq!(rights.scalar(9, 10, 3, &[])?, Some(true));
+            assert!(!obtained(&tables, 2, 10));
+        }
+        Ok(())
     }
     #[test]
     fn invalid_batch_does_not_publish_partial_bits() {

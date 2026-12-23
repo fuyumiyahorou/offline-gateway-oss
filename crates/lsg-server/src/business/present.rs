@@ -316,17 +316,7 @@ fn receive_mode(
                     counters.insert("alloc:command-code".into(), next);
                     rows_mut(tables, "userCommandCode")?
                         .push(json!({"id":next,"userId":scope,"commandCodeId":id,"status":0,"status2":0,"createdAt":at,"updatedAt":at}));
-                    let collection = rows_mut(tables, "userCommandCodeCollection")?;
-                    let first = collection
-                        .iter()
-                        .find(|r| r["commandCodeId"] == id)
-                        .is_none_or(|r| r["status"] != 2);
-                    if let Some(row) = collection.iter_mut().find(|r| r["commandCodeId"] == id) {
-                        row["status"] = json!(2);
-                        row["updatedAt"] = json!(at);
-                    } else {
-                        collection.push(json!({"userId":scope,"commandCodeId":id,"status":2,"getNum":0,"createdAt":at,"updatedAt":at}));
-                    }
+                    let first = collection::code(tables, id, at)?;
                     native["getCommandCodes"]
                         .as_array_mut()
                         .context("native codes")?
@@ -404,40 +394,10 @@ fn receive_mode(
                         templates.insert(key, card.clone());
                         card
                     };
-                    rows_mut(tables, "userSvt")?.push(card.clone());
+                    let first = matches!(def["type"].as_i64().context("card type")?, 1 | 2 | 6)
+                        && collection::card(tables, &card, at)?;
+                    rows_mut(tables, "userSvt")?.push(card);
                     counters.insert("alloc:card".into(), next_id);
-                    let mut first = false;
-                    if [1, 6].contains(&def["type"].as_i64().context("card type")?) {
-                        let entries = rows_mut(tables, "userSvtCollection")?;
-                        if !entries.iter().any(|r| r["svtId"] == id) {
-                            let limit = rows(master, "mstSvtLimit")?
-                                .iter()
-                                .find(|r| r["svtId"] == id && r["limitCount"] == 0)
-                                .context("collection limit")?;
-                            entries.push(json!({"userId":scope,"svtId":id,"maxLv":1,"maxLimitCount":0,"maxHp":limit["hpBase"],"maxAtk":limit["atkBase"],"maxAdjustHp":0,"maxAdjustAtk":0,"skillLv1":1,"skillLv2":1,"skillLv3":1,"treasureDeviceLv1":1,"svtCommonFlag":0,"friendship":0,"friendshipRank":0,"friendshipExceedCount":0,"flag":0,"status":0,"voicePlayed":0,"voicePlayed2":0,"tdPlayed":[],"costumeIds":[],"createdAt":at,"updatedAt":at}));
-                            first = true;
-                        }
-                        let record = entries
-                            .iter_mut()
-                            .find(|r| r["svtId"] == id)
-                            .context("collection")?;
-                        first |= record["maxLv"] == 0 && record["status"] != 2;
-                        for (maximum, field) in [
-                            ("maxLv", "lv"),
-                            ("maxHp", "hp"),
-                            ("maxAtk", "atk"),
-                            ("maxLimitCount", "limitCount"),
-                        ] {
-                            record[maximum] = json!(
-                                record[maximum]
-                                    .as_i64()
-                                    .unwrap_or(0)
-                                    .max(card[field].as_i64().unwrap_or(0))
-                            );
-                        }
-                        record["status"] = json!(2);
-                        record["updatedAt"] = json!(at);
-                    }
                     native["getSvts"]
                         .as_array_mut()
                         .context("native cards")?

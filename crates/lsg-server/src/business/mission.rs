@@ -455,7 +455,7 @@ impl Policy {
             .filter(|r| n(r, "getNum") > 0)
             .map(|r| (n(r, "svtId"), r.clone()))
             .collect();
-        for r in list(tables, "userSvt") {
+        for r in list(tables, "userSvt").chain(list(tables, "userSvtStorage")) {
             let row = collection
                 .entry(n(r, "svtId"))
                 .or_insert_with(|| json!({"svtId":r["svtId"]}));

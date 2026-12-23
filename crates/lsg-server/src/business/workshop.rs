@@ -146,7 +146,7 @@ pub(super) fn grant_costume_right(
         "duplicate costume collection"
     );
     if !list(tables, "userSvtCollection").any(|r| r["svtId"] == sid) {
-        rows_mut(tables,"userSvtCollection")?.push(json!({"userId":scope,"svtId":sid,"maxLv":0,"maxLimitCount":0,"maxHp":0,"maxAtk":0,"maxAdjustHp":0,"maxAdjustAtk":0,"skillLv1":1,"skillLv2":1,"skillLv3":1,"treasureDeviceLv1":if sid==800100{0}else{1},"svtCommonFlag":0,"friendship":0,"friendshipRank":0,"friendshipExceedCount":0,"flag":0,"status":0,"voicePlayed":0,"voicePlayed2":0,"tdPlayed":[],"costumeIds":[],"createdAt":at,"updatedAt":at}));
+        rows_mut(tables,"userSvtCollection")?.push(json!({"userId":scope,"svtId":sid,"maxLv":0,"maxLimitCount":0,"maxHp":0,"maxAtk":0,"maxAdjustHp":0,"maxAdjustAtk":0,"skillLv1":1,"skillLv2":1,"skillLv3":1,"treasureDeviceLv1":if sid==800100{0}else{1},"svtCommonFlag":0,"friendship":0,"friendshipRank":0,"friendshipExceedCount":0,"flag":0,"status":0,"getNum":0,"totalGetNum":0,"voicePlayed":0,"voicePlayed2":0,"tdPlayed":[],"costumeIds":[],"createdAt":at,"updatedAt":at}));
     }
     let record = rows_mut(tables, "userSvtCollection")?
         .iter_mut()
@@ -185,8 +185,7 @@ fn constant(master: &Value, name: &str) -> Result<i64> {
         .context("workshop constant")
 }
 fn owns(tables: &Value, sid: i64) -> bool {
-    list(tables, "userSvtCollection")
-        .any(|r| r["svtId"] == sid && (r["status"] == 2 || n(r, "maxLv") > 0))
+    list(tables, "userSvtCollection").any(|r| r["svtId"] == sid && collection::acquired(r))
         || ["userSvt", "userSvtStorage"]
             .iter()
             .any(|name| list(tables, name).any(|r| r["svtId"] == sid))
