@@ -54,7 +54,37 @@ impl Engine {
         index: i64,
     ) -> Result<Option<Branch>> {
         let Some(model) = self.runtime.extended(parent, p, variant) else {
-            return Ok(None);
+            // A history branch may share a deck number with its parent, but
+            // only the chosen phase owns the support menu and the NPCs.
+            let Some(family) = historical::family(master, parent) else {
+                return Ok(None);
+            };
+            let Some(phase) = rows(master, "mstQuestPhase")?
+                .iter()
+                .find(|r| r["questId"] == parent && r["phase"] == p)
+            else {
+                return Ok(None);
+            };
+            let Some(branch) = resolve(phase, index)? else {
+                return Ok(None);
+            };
+            if branch.child == parent
+                || !event_party::mixed::applies(master, (branch.child, p))?
+                || matches!(family["tier"].as_str(), Some("T3" | "T4"))
+            {
+                return Ok(None);
+            }
+            for id in [parent, branch.child] {
+                ensure!(
+                    rows(family, "quests")?.iter().any(|v| v["id"] == id
+                        && v["combat"]
+                            .as_array()
+                            .is_some_and(|phases| phases.contains(&json!(p)))),
+                    "history choice outside the current event"
+                );
+                self.runtime.encounter("history", id, p, variant)?;
+            }
+            return Ok(Some(branch));
         };
         let group = model.group()?;
         if !matches!(group, "post-russia" | "servant") {

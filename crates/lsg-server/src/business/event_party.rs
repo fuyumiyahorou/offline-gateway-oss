@@ -1,6 +1,7 @@
 //! Native event-deck decoder and owned chapter save proposal.
 use super::*;
 pub(super) mod history;
+pub(super) mod mixed;
 pub const ROUTES: &[&str] = &["/eventDeck/setup"];
 pub(super) struct Request {
     pub key: (i64, i64),
@@ -426,6 +427,9 @@ pub(super) fn submitted(
     script: &Value,
     deck: &Value,
 ) -> Result<Option<Submitted>> {
+    if mixed::applies(master, key)? {
+        return Ok(None);
+    }
     let slots = rows(deck, "svts")?;
     // Indexed guests have their own source-bound slots. They do not
     // occupy the single submitted-support role.
@@ -532,6 +536,7 @@ pub(super) fn save_post(
     tables: &mut Value,
     request: &Request,
     model: &battle_extended::Model,
+    at: i64,
 ) -> Result<Value> {
     let (q, p) = request.key;
     let scope = integer(&tables["userGame"][0], "userId")?;
@@ -602,6 +607,18 @@ pub(super) fn save_post(
             account::validate_event_carrier(master, tables, &carrier, true, false)?;
         }
         return store_owned(tables, request, deck_no, scope);
+    }
+    if mixed::applies(master, request.key)? {
+        let party = mixed::resolve(master, tables, request.key, &request.deck, at)?;
+        return save_owned(
+            master,
+            tables,
+            request,
+            deck_no,
+            &party.deck,
+            party.has_npcs(),
+            infinite == 1,
+        );
     }
     let mut normalized = Request {
         key: request.key,

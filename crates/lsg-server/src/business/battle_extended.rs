@@ -449,7 +449,15 @@ impl Model {
                 10 => {
                     let accepted = match (range, values.as_slice()) {
                         (1, [count]) => slots.len() as i64 == *count,
-                        (4, [count]) => slots.len() as i64 <= *count && front >= 3,
+                        (4, [count]) => {
+                            // A maximum is not a minimum. A mandatory guest
+                            // can even be pinned to the back row. The checks
+                            // above still require an occupied starting row.
+                            slots.len() as i64 <= *count
+                                && (front >= 3
+                                    || f["mode"] == "fixed-npc"
+                                        && event_party::mixed::applies(master, self.key()?)?)
+                        }
                         (5, [min, max]) => {
                             !(slots.len() > front && front < 3)
                                 && *min
@@ -649,96 +657,107 @@ impl Model {
             deck["svts"][0]["id"] = json!(1);
             deck["svts"][0]["initPos"] = json!(1);
         }
-        let submitted = if group == "servant" && event_party {
-            event_party::submitted(master, (q, p), script, &deck)?
+        let mixed =
+            mode == "fixed-npc" && event_party && event_party::mixed::applies(master, (q, p))?;
+        let (mut fixed, selection) = if mixed {
+            let mut party = event_party::mixed::resolve(master, tables, (q, p), &deck, at)?;
+            let remaining = party.bind(selection)?;
+            deck = party.deck;
+            (party.fixed, remaining)
         } else {
-            None
-        };
-        if let Some(actor) = &submitted {
-            if actor.mixed {
-                let extra =
-                    selection.context("mixed servant formation requires explicit support")?;
-                ensure!(
-                    extra["wrapper"]["leaderSvtId"] != actor.wrapper["leaderSvtId"],
-                    "same NPC in two roles"
-                );
+            let submitted = if group == "servant" && event_party {
+                event_party::submitted(master, (q, p), script, &deck)?
             } else {
-                ensure!(selection.is_none(), "saved NPC already selects support");
-            }
-        }
-        let mut wrappers: Vec<_> = if let Some(actor) = &submitted {
-            vec![actor.wrapper.clone()]
-        } else if mode.starts_with("fixed-npc") {
-            rows(master, "npcFollower")?
-                .iter()
-                .filter(|r| {
-                    r["questId"] == q
-                        && r["questPhase"] == p
-                        && r["flag"].as_i64().is_some_and(|f| f & 4 != 0)
-                })
-                .cloned()
-                .collect()
-        } else {
-            vec![]
-        };
-        if matches!(group, "post-russia" | "servant") && event_party {
-            for guest in event_party::indexed_guests(master, (q, p), &deck)? {
-                ensure!(
-                    selection.is_none_or(|s| s["wrapper"]["leaderSvtId"] != guest["leaderSvtId"])
-                        && n(guest, "openedAt")? <= at
-                        && (n(guest, "closedAt")? <= 0 || n(guest, "closedAt")? >= at),
-                    "duplicate or unavailable indexed NPC"
-                );
-                wrappers.push(guest.clone());
-            }
-        }
-        let mut fixed = Vec::new();
-        let mut positions = BTreeSet::new();
-        let automatic = wrappers.len() == 1 && event_party::single_npc(formation);
-        for wrapper in wrappers {
-            let pos = if let Some(actor) = &submitted {
-                actor.position
-            } else {
-                event_party::fixed_position(&wrapper, &deck, automatic)?
+                None
             };
-            ensure!(
-                (1..=6).contains(&pos) && positions.insert(pos),
-                "unique fixed NPC source positions"
-            );
-            let slot = rows_mut(&mut deck, "svts")?
-                .iter_mut()
-                .find(|s| s["initPos"] == pos)
-                .context("submitted fixed NPC position")?;
-            ensure!(
-                slot["id"] == pos
-                    && slot["userSvtId"] == 0
-                    && rows(slot, "userSvtEquipIds")?.iter().all(|id| *id == 0)
-                    && slot["svtId"] == 0
-                    && slot["equipTarget2SkillChange"] == 0
-                    && (slot["svtEquipIds"] == json!([])
-                        || slot["svtEquipIds"] == wrapper["svtEquipIds"])
-                    && (slot["npcFollowerSvtId"] == 0
-                        || slot["npcFollowerSvtId"] == wrapper["leaderSvtId"]),
-                "fixed NPC cannot replace owned members"
-            );
-            slot["isFollowerSvt"] = json!(false);
-            slot["userSvtEquipIds"] = json!([]);
-            slot["npcFollowerSvtId"] = json!(0);
-            slot["svtEquipIds"] = json!([]);
-            fixed.push((pos, wrapper));
-        }
-        if event_party
-            && matches!(group, "servant" | "post-russia")
-            && !matches!(mode, "selected-support-only" | "single-owned")
-        {
-            ensure!(
-                rows(&deck, "svts")?
+            if let Some(actor) = &submitted {
+                if actor.mixed {
+                    let extra =
+                        selection.context("mixed servant formation requires explicit support")?;
+                    ensure!(
+                        extra["wrapper"]["leaderSvtId"] != actor.wrapper["leaderSvtId"],
+                        "same NPC in two roles"
+                    );
+                } else {
+                    ensure!(selection.is_none(), "saved NPC already selects support");
+                }
+            }
+            let mut wrappers: Vec<_> = if let Some(actor) = &submitted {
+                vec![actor.wrapper.clone()]
+            } else if mode.starts_with("fixed-npc") {
+                rows(master, "npcFollower")?
                     .iter()
-                    .all(|s| s["npcFollowerSvtId"] == 0 && s["svtId"] == 0),
-                "undeclared event NPC"
-            );
-        }
-        fixed.sort_by_key(|(pos, _)| *pos);
+                    .filter(|r| {
+                        r["questId"] == q
+                            && r["questPhase"] == p
+                            && r["flag"].as_i64().is_some_and(|f| f & 4 != 0)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                vec![]
+            };
+            if matches!(group, "post-russia" | "servant") && event_party {
+                for guest in event_party::indexed_guests(master, (q, p), &deck)? {
+                    ensure!(
+                        selection
+                            .is_none_or(|s| s["wrapper"]["leaderSvtId"] != guest["leaderSvtId"])
+                            && n(guest, "openedAt")? <= at
+                            && (n(guest, "closedAt")? <= 0 || n(guest, "closedAt")? >= at),
+                        "duplicate or unavailable indexed NPC"
+                    );
+                    wrappers.push(guest.clone());
+                }
+            }
+            let mut fixed = Vec::new();
+            let mut positions = BTreeSet::new();
+            let automatic = wrappers.len() == 1 && event_party::single_npc(formation);
+            for wrapper in wrappers {
+                let pos = if let Some(actor) = &submitted {
+                    actor.position
+                } else {
+                    event_party::fixed_position(&wrapper, &deck, automatic)?
+                };
+                ensure!(
+                    (1..=6).contains(&pos) && positions.insert(pos),
+                    "unique fixed NPC source positions"
+                );
+                let slot = rows_mut(&mut deck, "svts")?
+                    .iter_mut()
+                    .find(|s| s["initPos"] == pos)
+                    .context("submitted fixed NPC position")?;
+                ensure!(
+                    slot["id"] == pos
+                        && slot["userSvtId"] == 0
+                        && rows(slot, "userSvtEquipIds")?.iter().all(|id| *id == 0)
+                        && slot["svtId"] == 0
+                        && slot["equipTarget2SkillChange"] == 0
+                        && (slot["svtEquipIds"] == json!([])
+                            || slot["svtEquipIds"] == wrapper["svtEquipIds"])
+                        && (slot["npcFollowerSvtId"] == 0
+                            || slot["npcFollowerSvtId"] == wrapper["leaderSvtId"]),
+                    "fixed NPC cannot replace owned members"
+                );
+                slot["isFollowerSvt"] = json!(false);
+                slot["userSvtEquipIds"] = json!([]);
+                slot["npcFollowerSvtId"] = json!(0);
+                slot["svtEquipIds"] = json!([]);
+                fixed.push((pos, wrapper));
+            }
+            if event_party
+                && matches!(group, "servant" | "post-russia")
+                && !matches!(mode, "selected-support-only" | "single-owned")
+            {
+                ensure!(
+                    rows(&deck, "svts")?
+                        .iter()
+                        .all(|s| s["npcFollowerSvtId"] == 0 && s["svtId"] == 0),
+                    "undeclared event NPC"
+                );
+            }
+            fixed.sort_by_key(|(pos, _)| *pos);
+            (fixed, selection)
+        };
         if mode == "fixed-npc-only" {
             ensure!(
                 !rows(&deck, "svts")?

@@ -2,10 +2,7 @@
 //! for each phase. Two phases can share a deck number and use different actors.
 use super::*;
 
-pub(in crate::business) struct Formation {
-    pub deck: Value,
-    fixed: Vec<(i64, Value)>,
-}
+use super::mixed::Formation;
 
 fn number_for(master: &Value, (q, p): (i64, i64)) -> Result<Option<i64>> {
     let Some(family) = historical::family(master, q) else {
@@ -92,85 +89,20 @@ fn resolve(
     saved: &Value,
     at: i64,
 ) -> Result<Formation> {
-    validate_slots(saved, false)?;
     let phase = rows(master, "mstQuestPhase")?
         .iter()
         .find(|r| r["questId"] == q && r["phase"] == p)
         .context("history party phase")?;
     let infinite = phase["script"]["isInfinityCost"] == 1;
-    let mut deck = saved.clone();
-    let mut fixed = Vec::new();
-    let mut candidates = BTreeMap::new();
-    let mut required = BTreeMap::new();
-    for w in rows(master, "npcFollower")?
-        .iter()
-        .filter(|w| w["questId"] == q && w["questPhase"] == p)
-    {
-        if integer(w, "openedAt")? > at
-            || (integer(w, "closedAt")? > 0 && integer(w, "closedAt")? < at)
-            || !npc_release::evaluate(master, t, w, at)?
-        {
-            continue;
-        }
-        let id = integer(w, "leaderSvtId")?;
-        ensure!(candidates.insert(id, w).is_none(), "ambiguous history NPC");
-        if integer(w, "flag")? & 4 != 0 {
-            let pos = integer(&battle_npc::script(&w["npcScript"])?, "eventDeckIndex")?;
-            ensure!(
-                (1..=6).contains(&pos) && required.insert(pos, id).is_none(),
-                "conflicting fixed history positions"
-            );
-        }
-    }
-    let mut used = BTreeSet::new();
-    for slot in rows_mut(&mut deck, "svts")? {
-        let pos = integer(slot, "id")?;
-        let hint = integer(slot, "npcFollowerSvtId")?;
-        let id = required.get(&pos).copied().unwrap_or(hint);
-        if id == 0 {
-            continue;
-        }
-        let w = *candidates
-            .get(&id)
-            .context("NPC outside historical quest phase")?;
-        let def = rows(master, "npcSvtFollower")?
-            .iter()
-            .find(|r| r["id"] == id)
-            .context("history NPC definition")?;
-        let kind = if integer(def, "flag")? & 4 != 0 { 4 } else { 3 };
-        ensure!(
-            used.insert(id)
-                && (hint == 0 || hint == id)
-                && (integer(w, "flag")? & 4 == 0 || required.get(&pos) == Some(&id))
-                && slot["userSvtId"] == 0
-                && slot["equipTarget2SkillChange"] == 0
-                && (slot["svtId"] == 0 || slot["svtId"] == def["svtId"])
-                && rows(slot, "userSvtEquipIds")?.iter().all(|i| *i == 0)
-                && (rows(slot, "svtEquipIds")?.iter().all(|i| *i == 0)
-                    || slot["svtEquipIds"] == w["svtEquipIds"])
-                && slot
-                    .get("followerType")
-                    .is_none_or(|v| *v == -1 || *v == 0 || *v == kind),
-            "history NPC conflicts with saved slot"
-        );
-        slot["isFollowerSvt"] = json!(false);
-        slot["svtId"] = json!(0);
-        slot["npcFollowerSvtId"] = json!(0);
-        slot["svtEquipIds"] = json!([]);
-        slot["userSvtEquipIds"] = json!([]);
-        slot.as_object_mut()
-            .context("history NPC slot")?
-            .remove("followerType");
-        fixed.push((pos, w.clone()));
-    }
+    let formation = mixed::resolve(master, t, (q, p), saved, at)?;
     let mut carrier = rows(t, "userDeck")?
         .iter()
         .find(|r| r["id"] == t["userGame"][0]["activeDeckId"])
         .context("history deck owner")?
         .clone();
-    carrier["deckInfo"] = deck.clone();
-    account::validate_event_carrier(master, t, &carrier, !fixed.is_empty(), infinite)?;
-    Ok(Formation { deck, fixed })
+    carrier["deckInfo"] = formation.deck.clone();
+    account::validate_event_carrier(master, t, &carrier, formation.has_npcs(), infinite)?;
+    Ok(formation)
 }
 
 pub(in crate::business) fn save(
@@ -222,15 +154,7 @@ impl Formation {
         let owned = rows(&self.deck, "svts")?
             .iter()
             .any(|r| r["userSvtId"] != 0);
-        let mut selected = selection;
-        if let Some(s) = selection
-            && self
-                .fixed
-                .iter()
-                .any(|(_, w)| w["leaderSvtId"] == s["wrapper"]["leaderSvtId"])
-        {
-            selected = None;
-        }
+        let selected = self.bind(selection)?;
         let mut fragment = if owned {
             battle_party::Party::new(master, pin).native_with_deck(
                 template,
@@ -240,17 +164,7 @@ impl Formation {
                 Some(&self.deck),
             )?
         } else {
-            if let Some(s) = selected {
-                let pos = rows(&self.deck, "svts")?
-                    .iter()
-                    .find(|r| r["isFollowerSvt"] == true)
-                    .context("no support position")?;
-                ensure!(
-                    matches!(s["follower_type"].as_i64(), Some(3 | 4)),
-                    "NPC-only historical formation"
-                );
-                self.fixed.push((integer(pos, "id")?, s["wrapper"].clone()));
-            }
+            ensure!(selected.is_none(), "NPC-only historical formation");
             json!({"userSvt":[],"myDeck":{"svts":[],"userEquipId":self.deck["userEquipId"],"waveSvts":[]},"userEquipId":self.deck["userEquipId"]})
         };
         battle_extended::attach_fixed(
@@ -331,6 +245,60 @@ mod tests {
         closed["npcFollower"][1]["closedAt"] = json!(50);
         assert!(save(&closed, &mut t, &request(), 100).is_err());
         assert_eq!(t, account());
+    }
+
+    #[test]
+    fn mixed_menu_support_reserves_one_position_without_replacing_cards() -> Result<()> {
+        let m = master();
+        let selected = json!({"follower_type":3,"wrapper":m["npcFollower"][1]});
+        let mandatory = json!({"follower_type":3,"wrapper":m["npcFollower"][0]});
+        for flag in [0, 2] {
+            let mut source = m.clone();
+            source["npcFollower"][1]["flag"] = json!(flag);
+            assert!(mixed::applies(&source, (9, 1))?);
+            assert!(!mixed::applies(&source, (9, 2))?);
+            let mut req = request();
+            let mut direct = mixed::resolve(&source, &account(), req.key, &req.deck, 100)?;
+            assert!(direct.bind(Some(&mandatory)).is_err());
+            assert!(direct.bind(Some(&selected))?.is_none());
+            assert_eq!(direct.fixed.len(), 2);
+            req.deck["svts"][2]["isFollowerSvt"] = json!(true);
+            let mut conflict = mixed::resolve(&source, &account(), req.key, &req.deck, 100)?;
+            assert!(conflict.bind(Some(&selected)).is_err());
+            req.deck["svts"][1]["npcFollowerSvtId"] = json!(0);
+            req.deck["svts"][1]["isFollowerSvt"] = json!(false);
+            req.deck["svts"][1]["userSvtId"] = json!(77);
+            for marker in [true, false] {
+                req.deck["svts"][2]["isFollowerSvt"] = json!(marker);
+                let mut party = mixed::resolve(&source, &account(), req.key, &req.deck, 100)?;
+                assert!(party.bind(Some(&selected))?.is_none());
+                assert_eq!(party.fixed.len(), 2);
+                assert_eq!(party.fixed[1].0, 3);
+                assert_eq!(party.deck["svts"][1]["userSvtId"], 77);
+            }
+            for i in 2..6 {
+                req.deck["svts"][i]["userSvtId"] = json!(77 + i);
+            }
+            let mut full = mixed::resolve(&source, &account(), req.key, &req.deck, 100)?;
+            assert!(full.bind(Some(&selected)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_guest_rejected_before_persistence() {
+        for id in [15, 16] {
+            let mut req = request();
+            req.deck["svts"][3]["npcFollowerSvtId"] = json!(id);
+            let mut t = account();
+            assert!(
+                save(&master(), &mut t, &req, 100)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("duplicate NPC")
+            );
+            assert_eq!(t, account());
+        }
     }
 
     #[test]

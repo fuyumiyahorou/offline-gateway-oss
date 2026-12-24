@@ -2724,7 +2724,7 @@ impl Engine {
                         false,
                         workload::rules(self.boosted, &self.pin),
                     )?;
-                return event_party::save_post(master, tables, &request, extended);
+                return event_party::save_post(master, tables, &request, extended, at);
             }
             ensure!(
                 extended.group()? == "pre-russia",
@@ -3414,7 +3414,10 @@ impl Engine {
             }
             model.group()?
         } else if historical::family(master, q).is_some() {
-            historical::admit(master, tables, q, p)?;
+            historical::admit(master, tables, parent, p)?;
+            if q != parent {
+                historical::admit(master, tables, q, p)?;
+            }
             if mystic(q) { "mystic" } else { "history" }
         } else if mystic(q) {
             admit_mystic(master, tables, q, p, at)?;
@@ -3492,7 +3495,10 @@ impl Engine {
                     number(fields, name)? == 0
                         || (name == "followerType"
                             && number(fields, name)? == -1
-                            && history.as_ref().is_some_and(|h| h.has_npcs())),
+                            && (history.as_ref().is_some_and(|h| h.has_npcs())
+                                || extended
+                                    .is_some_and(|m| m.source["formation"]["mode"] == "fixed-npc")
+                                    && event_party::mixed::applies(master, (q, p))?)),
                     "frozen support selection required"
                 );
             }
