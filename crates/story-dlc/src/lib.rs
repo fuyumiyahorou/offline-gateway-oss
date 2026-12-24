@@ -10,6 +10,7 @@ use std::{
 };
 mod beacon;
 mod runtime;
+mod timeline;
 pub use runtime::{Library, attach, mount, routes};
 type Flags = Map<String, Flag>;
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -46,6 +47,8 @@ struct Scene {
     #[serde(default)]
     sprites: Vec<String>,
     dialogue: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    timeline: Vec<timeline::Event>,
     #[serde(default)]
     choices: Vec<Choice>,
     #[serde(default)]
@@ -149,6 +152,10 @@ fn pages(text: &str) -> Vec<String> {
         let mut split = rest.len();
         let mut space = None;
         for (offset, ch) in rest.char_indices() {
+            if ch == '\n' {
+                split = offset;
+                break;
+            }
             if ch.is_whitespace() {
                 space = Some(offset);
             }
@@ -175,9 +182,9 @@ fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
     for (i, a) in stage.sprites.iter().enumerate() {
         let letter = ['A', 'B', 'C'][i];
         let pos = if stage.sprites.len() == 1 {
-            0
+            1
         } else {
-            [1, 2, 0][i]
+            [0, 2, 1][i]
         };
         lines.extend([
             format!("[charaSet {letter} {} 0 Actor{letter}]", a.id),
@@ -204,10 +211,21 @@ fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
         Ok(())
     };
     if let Some(s) = scene {
-        for text in &s.dialogue {
-            literal(text)?;
+        let mut events = s.timeline.iter().peekable();
+        let mut speaker = String::new();
+        for i in 0..=s.dialogue.len() {
+            while let Some(event) = events.next_if(|e| e.at == i) {
+                if i > 0 {
+                    lines.push("[messageOff]".into());
+                }
+                event.action.compile(&mut lines, &mut speaker)?;
+            }
+            let Some(text) = s.dialogue.get(i) else { break };
+            for row in text.split('\n') {
+                literal(row)?;
+            }
             for page in pages(text) {
-                lines.extend(["＠".into(), format!("{page}[k]"), String::new()]);
+                lines.extend([format!("＠{speaker}"), format!("{page}[k]"), String::new()]);
             }
         }
         for (i, c) in s.choices.iter().enumerate() {
@@ -297,6 +315,7 @@ impl Story {
                 files.insert(format!("avg/{id:08}10.txt"), avg(scene)?);
             }
         }
+        let mut images = Map::new();
         let mut spots = vec![];
         let mut quests = vec![];
         let mut releases = vec![];
@@ -306,6 +325,11 @@ impl Story {
                 "invalid or duplicate scene {}",
                 s.id
             );
+            ensure!(
+                self.native.is_some() || s.timeline.is_empty(),
+                "timeline requires native pack"
+            );
+            timeline::collect(s, root, &mut files, &mut images)?;
             reserve("spot", s.spot_id)?;
             reserve("quest", s.quest_id)?;
             reserve("script", s.script_id)?;

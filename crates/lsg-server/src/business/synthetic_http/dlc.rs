@@ -429,6 +429,15 @@ fn frozen_encounter_rejects_stale_and_nonwinning_results() -> Result<()> {
 
 #[tokio::test]
 async fn native_bundle_routes_index_and_unplug() -> Result<()> {
+    check_native_routes(false).await
+}
+
+#[tokio::test]
+async fn native_timeline_asset_routes_and_unplug() -> Result<()> {
+    check_native_routes(true).await
+}
+
+async fn check_native_routes(media: bool) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let (mut c, _) = registered(root).await?;
@@ -465,10 +474,41 @@ async fn native_bundle_routes_index_and_unplug() -> Result<()> {
     let base =
         lsg_crypto_codec::encode_index(&format!("~{}\n{body}", crc32fast::hash(body.as_bytes())))?;
     fs::write(&c.assets.index, &base)?;
-    let dir = story_dlc::compile(
-        &source().parent().unwrap().join("demo-native"),
-        &root.join("dlc"),
-    )?;
+    let mut additions = json!({});
+    let mut input = source().parent().unwrap().join("demo-native");
+    if media {
+        let mut ir: Value = serde_json::from_slice(&fs::read(input.join("story.json"))?)?;
+        input = root.join("media");
+        fs::create_dir_all(input.join("assets"))?;
+        ir["scenes"][0]["timeline"] = json!([
+            {"op":"back","file":"day.png","id":910001,"at":0},
+            {"op":"sound","file":"wind.wav","kind":"bgm","cue":"BGM_EVENT_998","at":0}
+        ]);
+        fs::write(input.join("story.json"), serde_json::to_vec(&ir)?)?;
+        for (name, file, alias, hash, data) in [
+            (
+                "Back/back910001",
+                "day.png",
+                "Back_back910001.unity3d",
+                format!("{}.bin", "a".repeat(40)),
+                "neutral4",
+            ),
+            (
+                "Audio/Bgm/BGM_EVENT_998.cpk.bytes",
+                "wind.wav",
+                "Audio_Bgm_BGM_EVENT_998.cpk.bytes",
+                "b".repeat(32),
+                "CPK demo",
+            ),
+        ] {
+            fs::write(input.join("assets").join(file), data)?;
+            fs::write(overlay.join(alias), data)?;
+            additions[name] = json!(hash);
+            bundles[name] = json!(digest(data.as_bytes()));
+            routes.push((alias.to_owned(), hash, data.to_owned()));
+        }
+    }
+    let dir = story_dlc::compile(&input, &root.join("dlc"))?;
     let text = fs::read_to_string(dir.join("avg/0190010010.txt"))?;
     assert!(
         text.contains("[r]")
@@ -497,7 +537,9 @@ async fn native_bundle_routes_index_and_unplug() -> Result<()> {
     assert_eq!(visible()?, [1810000023]);
     fs::write(
         overlay.join("overlay.json"),
-        serde_json::to_vec(&json!({"packs":packs,"index":digest(&base),"bundles":bundles}))?,
+        serde_json::to_vec(
+            &json!({"packs":packs,"index":digest(&base),"bundles":bundles,"additions":additions}),
+        )?,
     )?;
     c.business.story_assets = Some(overlay.clone());
     let app = crate::router(&c)?;
@@ -520,6 +562,11 @@ async fn native_bundle_routes_index_and_unplug() -> Result<()> {
         }
     }
     drop(app);
+    if media {
+        fs::write(overlay.join(&routes[3].0), "changed")?;
+        assert!(crate::router(&c).is_err());
+        fs::write(overlay.join(&routes[3].0), &routes[3].2)?;
+    }
     fs::write(overlay.join(&routes[0].0), "changed")?;
     assert!(crate::router(&c).is_err());
     let path = dir.join("dlc.json");

@@ -1,0 +1,6 @@
+{
+  "sky": {"op":"bg","args":{"src":"storage"}},
+  "fg": {"op":"ch","args":{"src":"storage"}},
+  "cg": "bg",
+  "sel": "select"
+}

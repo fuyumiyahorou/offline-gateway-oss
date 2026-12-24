@@ -229,6 +229,158 @@
                 "pattern": "^[A-Za-z0-9_-]{1,64}$"
               }
             }
+          },
+          "timeline": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "at",
+                    "op",
+                    "id",
+                    "file"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "id": {
+                      "type": "integer",
+                      "minimum": 900000,
+                      "maximum": 999999
+                    },
+                    "file": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}[.](png|jpg)$"
+                    },
+                    "op": {
+                      "const": "back"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "at",
+                    "op",
+                    "position",
+                    "id",
+                    "file"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "position": {
+                      "enum": [
+                        "left",
+                        "center",
+                        "right"
+                      ]
+                    },
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1700000000,
+                      "maximum": 1799999999
+                    },
+                    "file": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}[.]png$"
+                    },
+                    "op": {
+                      "const": "show"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "at",
+                    "op",
+                    "position"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "position": {
+                      "enum": [
+                        "left",
+                        "center",
+                        "right"
+                      ]
+                    },
+                    "op": {
+                      "const": "hide"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "at",
+                    "op",
+                    "name"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 96
+                    },
+                    "op": {
+                      "const": "speaker"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "at",
+                    "op",
+                    "kind",
+                    "cue",
+                    "file"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "kind": {
+                      "enum": [
+                        "bgm",
+                        "se"
+                      ]
+                    },
+                    "cue": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                    },
+                    "file": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}\\.(mp3|ogg|wav)$"
+                    },
+                    "op": {
+                      "const": "sound"
+                    }
+                  }
+                }
+              ]
+            }
           }
         },
         "required": [

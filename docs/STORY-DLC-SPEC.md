@@ -243,3 +243,155 @@ hyphens and cannot start with auto-. An incompatible story digest blocks
 reuse of that row. Keep the old pack for recovery or assign a new pack_id
 for an incompatible revision. Removing the mount always leaves base play
 available.
+
+## Plaintext KAG3 adapter and external media
+
+Run from the workspace. Use Python 3.10 or later, Pillow, FFmpeg with
+ADPCM ADX encoding, and the trusted local provider described above.
+The IR importer uses only the Python standard library. The Cargo integration
+test runs it via PYTHON, defaulting to py on Windows or python3 elsewhere.
+All generated files belong in a private directory. For the procedural
+sample, copy the two .ks files and both JSON files from
+[examples/signal](../examples/signal) to /private/source first.
+
+```sh
+python examples/signal/generate.py /private/source/assets
+python scripts/kag2ir.py /private/source /private/ir --entry start --pack signal
+cargo run --offline --release -p story-dlc -- /private/ir /private/dlc
+python scripts/story_overlay.py /private/native /private/dlc/signal
+python -B scripts/test_kag2ir.py
+```
+
+Set story_mounts to ["dlc/signal"] and story_assets to "native".
+Rebuild and restart as for a banner change. Supply a fresh output directory
+for each stage. Keep the existing pack_id only for compatible upgrades.
+The server checks the complete media set, collisions against the index
+and route database, the original index digest, pack pins and file hashes.
+New items use separate SYSTEM entries in the response index. Both the
+logical alias and the provider's file name serve the same bytes. No new
+row is inserted in a base database. Disabling every mount removes the
+routes. Logs with LSG_ROUTE_RECEIPTS enabled include response lengths and
+digests. They establish delivery only.
+
+### Plaintext inputs
+
+The importer reads .ks files recursively. Use globally unique labels
+such as `*start|Station`. The title after the bar is informational.
+Specify --title, --base, --script-base and --media-offset for side-by-side
+packs. Choose disjoint ID ranges. Script references and media storage
+paths use forward slashes relative to the source root. Keep file names
+quoted when they contain spaces. No archive input or script execution
+is supported. Untrusted macros cannot load Python.
+
+* --encoding accepts auto, utf-8, utf-16le, shift-jis or gbk. Auto
+  recognizes BOMs and common UTF-16LE patterns, then tries UTF-8 and
+  requires an unambiguous legacy decoder. Supply an explicit encoding
+  for ambiguous input. Use a consistent encoding per import.
+* Use #Name or [speaker name=Relay] for a speaker. [r] inserts an
+  explicit line break. [l], [p], [cm] and [er] end the current text
+  page. The importer also accepts line commands starting with @.
+  Use [s] to stop reading a block. End each reachable label with
+  links, an explicit jump, or an ending hook.
+* [bg storage=assets/day.png] and [image layer=base storage=...] set
+  the background. [ch storage=... pos=center] and non-base [image]
+  display a complete expression. Reuse a position to switch faces.
+  [hide pos=left] and [ch visible=false pos=left] remove the figure.
+* [link target=*next]Continue[endlink] and [select text=Continue
+  target=*next] create choices. Supply storage=routes.ks to check the
+  target file. Use [jump target=*end] or its optional cond attribute.
+  Keep a choice list at the end of a scene. Choices in the first scene
+  enable the native rewind quest.
+* [eval exp="f.count=1"] supports =, += and -= on boolean or signed
+  64-bit integer literals. f., tf. and sf. are distinct names in the
+  same rewindable flag map. Persistent collection uses ending_id.
+  [if exp="f.count>=1"], [elsif exp="!f.closed"], [else], [endif]
+  accept nested conditions with one flag and an optional comparison
+  against a literal. Missing flags read as zero. There is no general
+  expression engine, dynamic storage, function call or inline scripting.
+* Each distinct incoming flag state specializes a reachable label.
+  Control-only jumps are folded into the edge. The server checks
+  require_flags and commits the selected set_flags transactionally.
+  The compiler stops at 512 control steps or 2048 specialized states.
+  Split larger graphs or reduce unbounded counters. assets.json lists
+  SHA-256 values for the flattened files under assets. story.json
+  follows [the IR schema](story-ir.schema.json).
+
+Place optional macro-map.json and hooks.json beside the source labels.
+Keys in the macro map are lower-case command names without @. A string
+selects an action. A rule can rename attributes and provide defaults.
+
+```json
+{
+  "fg": {"op":"ch","args":{"src":"storage"},"defaults":{"pos":"center"}},
+  "cg": "bg",
+  "sel": "select",
+  "noise": {"op":"se","defaults":{"cue":"98_switchtest"}}
+}
+```
+
+Hooks use the label without the leading star. A battle label needs
+a jump after its dialogue. An ending terminates its branch.
+
+```json
+{
+  "channel":{"battle_encounter":{"name":"Channel","hp":3,"source_quest":94061636}},
+  "home":{"ending_id":"true"}
+}
+```
+
+### Timeline and texture provider
+
+The optional scene timeline contains ordered events. at is a zero-based
+dialogue index. Events run before that text, with the final index equal
+to the number of dialogue entries available for a closing event.
+Use the schema for back, show, hide, speaker and sound. Files are flat
+asset names. The legacy web fields retain their previous meanings.
+
+* Back/back900000 through Back/back999999 use JPEG or PNG fitted to
+  1920 × 1080 by centered cropping. Keep important content away from
+  the sides. Alpha is discarded for a background.
+* CharaFigure/1700000000 through CharaFigure/1799999999 require RGBA
+  PNG with transparency. Fit the full pose into a 1024 × 1024 square.
+  Use transparent padding to protect the silhouette at the sides.
+  The renderer separates RGB and alpha and extends color under the
+  edge before ASTC 6 × 6 compression. Both auxiliary face planes are
+  blank. Each expression gets a separate figure ID. Native position
+  codes are 0 left, 1 center and 2 right. Rebuild legacy AVG bundles
+  that used the earlier incorrect position numbering.
+* image_template(figure) returns a fresh local bundle environment
+  and the texture stem. The background template has one texture and
+  the figure has four with suffixes "", a, f, fa. The provider supplies
+  image_pack(env), image_open(blob) and name_hash(logical_path).
+  Only the new planes are written to the new resource stream. The
+  builder reopens the bundle before publishing it.
+
+### Experimental audio boundary
+
+The native client uses cue names and CRI packages. A raw WAV, OGG or
+MP3 file under assets is input to the converter. It cannot be passed
+as a filename to a native play command. Installed local cues remain
+available through avg.bgm and avg.se. The timeline sound operation
+uses an external file and a reserved cue. Use BGM_EVENT_900 through
+BGM_EVENT_999 or a two-digit prefix 90 through 99 followed by an
+underscore and ten ASCII identifier characters for SE. Each SE prefix
+owns one sheet. Existing paths are rejected.
+
+The builder converts the input to stereo 44100 Hz ADX, single play,
+and fills a private, fixed-capacity CPK with ACB metadata and one AWB
+stream. The local provider audio_layout() returns a bytearray with
+zeroed waveform space, the old 13-byte name, AWB start, AWB size and
+a map of absolute offsets. header and hash point to the embedded
+28-byte AFS2 header and 16-byte AWB checksum. wave and cue point to
+the supported 18-byte waveform and 27-byte cue rows. name points to
+the cue name. The local template must match these fields and include
+the two same-stem .acb and .awb names. Shorter sheets are padded.
+Oversized streams are rejected. No encrypted input is accepted by this
+adapter. A private provider is required for packaging.
+
+On the 2.139.3 test client both packages were requested. Their ADX
+streams decoded offline. The demo uses filtered noise on the background
+bus and a short switch effect on the effect bus. The device media
+stream was muted. Neither audible playback nor cue selection by the
+native decoder was established. Treat these routes as experimental.
+An active device audio track or a successful download alone cannot
+establish playback. No external music compatibility is claimed.

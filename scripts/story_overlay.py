@@ -112,6 +112,7 @@ def scripts(codec, base, additions):
 def build(codec, output, packs, banners):
     from PIL import Image
     tiles, additions, pins = {}, {}, {}
+    images, routes, sounds = {}, {}, {}
     for root in packs:
         manifest = json.loads((root/"dlc.json").read_bytes())
         if not manifest["enabled"]:
@@ -130,6 +131,27 @@ def build(codec, output, packs, banners):
             require(digest(data) == hashes[name], "modified pack " + name)
             return data
         local("story.json")
+        seen = {}
+        for scene in ir["scenes"]:
+            for event in scene.get("timeline", []):
+                op = event["op"]
+                if op == "sound":
+                    cue = event["cue"]
+                    bgm = event["kind"] == "bgm"
+                    require(re.fullmatch("BGM_EVENT_9[0-9]{2}" if bgm else "9[0-9]_[a-zA-Z0-9_-]{10}", cue), "reserved cue required")
+                    sheet = cue if bgm else "SE_" + cue[:2]
+                    path = ("Audio/Bgm/" if bgm else "Audio/") + sheet + ".cpk.bytes"
+                    item = (cue, sheet, local("assets/" + event["file"]))
+                    require(sounds.setdefault(path, item) == item, "duplicate sound slot")
+                if op not in ("back", "show"):
+                    continue
+                path = ("Back/back" if op == "back" else "CharaFigure/") + str(event["id"])
+                if path in seen:
+                    require(seen[path] == event["file"], "conflicting images")
+                    continue
+                require(path not in images, "image ID collision")
+                seen[path] = event["file"]
+                images[path] = local("assets/" + event["file"])
         import io
         source = banners.get(key) or io.BytesIO(local("assets/"+(ir["native"].get("banner") or "beacon.png")))
         with Image.open(source) as image:
@@ -147,7 +169,17 @@ def build(codec, output, packs, banners):
     result = scripts(codec, base, additions)
     banner = "Banner/DownloadBanner"
     result[banner] = atlas(codec, base[banner], tiles)
-    manifest = dict(packs=pins, index=digest(codec.index()),
+    if sounds:
+        from story_sound import pack
+        for path, args in sounds.items():
+            routes[path] = codec.name_hash(path)
+            result[path] = pack(codec, *args)
+    if images:
+        from story_images import bundle
+        for path, data in images.items():
+            routes[path] = codec.name_hash(path)
+            result[path] = bundle(codec, path, data)
+    manifest = dict(packs=pins, index=digest(codec.index()), additions=routes,
                     bundles={k: digest(data) for k, data in result.items()})
     output.parent.mkdir(parents=True, exist_ok=True)
     require(not output.exists(), "use a fresh output directory")
@@ -155,7 +187,8 @@ def build(codec, output, packs, banners):
         stage = Path(tmp)/"overlay"
         stage.mkdir()
         for name, data in result.items():
-            (stage/(name.replace("/", "_")+".unity3d")).write_bytes(data)
+            suffix = "" if name.startswith("Audio/") else ".unity3d"
+            (stage/(name.replace("/", "_")+suffix)).write_bytes(data)
         (stage/"overlay.json").write_text(json.dumps(manifest, sort_keys=True), "utf8")
         stage.rename(output)
 

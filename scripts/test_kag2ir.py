@@ -1,0 +1,122 @@
+"""Offline adapter tests. Run with python -B scripts/test_kag2ir.py."""
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from io import BytesIO
+
+import kag2ir
+from story_images import planes
+from PIL import Image
+import story_sound
+import struct
+import wave
+import subprocess
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.src = self.root/"source"
+        self.src.mkdir()
+        self.output = self.root/"out"
+
+    def compile(self, *options):
+        kag2ir.main([str(self.src), str(self.output), *options])
+        return json.loads((self.output/"story.json").read_bytes())
+
+    def test_encodings(self):
+        for codec, word in [("utf-8","signal"), ("utf-16le","signal"),
+                            ("shift-jis","±"), ("gbk","±")]:
+            data = ("*start|"+word+"\n"+word+"[p]").encode(codec)
+            self.assertIn(word, kag2ir.decode(data, codec))
+            if codec.startswith("utf"):
+                self.assertIn(word, kag2ir.decode(data, "auto"))
+        # Distinct byte representations of the same mathematical sign.
+        self.assertEqual(kag2ir.decode(bytes.fromhex("817d"), "shift-jis"), "±")
+        self.assertEqual(kag2ir.decode(bytes.fromhex("a1c0"), "gbk"), "±")
+        with self.assertRaises(ValueError):
+            kag2ir.decode(b"\x82\xa0", "auto")
+
+    def test_example(self):
+        sample = Path(__file__).resolve().parents[1]/"examples/signal"
+        for file in [*sample.glob("*.ks"), *sample.glob("*.json")]:
+            shutil.copyfile(file, self.src/file.name)
+        (self.src/"assets").mkdir()
+        for name in ["day.png","dusk.png","watch.png","smile.png","wind.wav","switch.wav"]:
+            (self.src/"assets"/name).write_bytes(name.encode())
+        story = self.compile()
+        start, lost, channel, home = story["scenes"]
+        self.assertEqual([c["goto_scene"] for c in start["choices"]], ["lost","channel"])
+        self.assertEqual(channel["require_flags"], {"f.level":2,"f.reply":True})
+        self.assertEqual(channel["battle_encounter"]["hp"], 3)
+        self.assertEqual(lost["ending_id"], "bad")
+        self.assertEqual(home["ending_id"], "true")
+        self.assertEqual(len(json.loads((self.output/"assets.json").read_bytes())), 6)
+        self.assertEqual([e["op"] for e in start["timeline"]],
+                         ["back","show","sound","speaker","back","show","sound"])
+
+    def test_conditions_and_pages(self):
+        (self.src/"a.ks").write_text("""*start|Rise
+#Guide
+[eval exp="f.x=1"][eval exp="f.x+=2"]
+[if exp="f.x<2"]low[elsif exp="f.x==2"]mid[else]up[r]now[endif][l]go[cm]on[er]
+@sel text="next" target=*end
+*end
+ok[p]
+""","utf8")
+        (self.src/"macro-map.json").write_text('{"sel":"select"}')
+        (self.src/"hooks.json").write_text('{"end":{"ending_id":"done"}}')
+        scene = self.compile()["scenes"][0]
+        self.assertEqual(scene["dialogue"], ["up\nnow","go","on"])
+        self.assertEqual(scene["set_flags"], {"f.x":3})
+
+    def test_untrusted_input(self):
+        (self.root/"outside.png").write_bytes(b"opaque")
+        for block in ['[eval exp="f.x=run()"]', '[jump target=*missing]',
+                      '[jump target=*start]', '[bg storage=../outside.png]',
+                      '[unknown]', '[else]', '[if exp="true"]']:
+            (self.src/"a.ks").write_text("*start\n"+block, "utf8")
+            with self.assertRaises(ValueError):
+                self.compile()
+            self.assertFalse(self.output.exists())
+
+    def test_adx_payload_and_slot_limit(self):
+        # Programmatic isolated impulse, no source recording.
+        buf = BytesIO()
+        with wave.open(buf, "wb") as f:
+            f.setparams((1,2,44100,0,"NONE",""))
+            f.writeframes(struct.pack("<h", 15000) + bytes(8818))
+        adx = story_sound.encode(buf.getvalue())
+        raw = subprocess.run(["ffmpeg","-v","error","-f","adx","-i","pipe:0","-f","s16le","pipe:1"],
+                             input=adx, capture_output=True, check=True, timeout=10).stdout
+        self.assertTrue(any(raw))
+        self.assertEqual(int.from_bytes(adx[12:16], "big"), len(raw)//4)
+        class TinySlot:
+            @staticmethod
+            def audio_layout():
+                return bytearray(b"AFS2"+bytes(40)), b"slot", 0, 44, {}
+        with self.assertRaisesRegex(ValueError, "slot"):
+            story_sound.pack(TinySlot, "cue", "sheet", buf.getvalue())
+
+    def test_planes(self):
+        for fmt in ("JPEG", "PNG"):
+            out = BytesIO()
+            Image.new("RGB", (40,20), "navy").save(out,fmt)
+            self.assertEqual(planes(out.getvalue(),False)[""].size,(1920,1080))
+            with self.assertRaises(ValueError):
+                planes(out.getvalue(),True)
+        fig = Image.new("RGBA", (128,128))
+        fig.paste((5,160,230,255),(25,25,100,100))
+        out = BytesIO()
+        fig.save(out,"PNG")
+        parts = planes(out.getvalue(),True)
+        self.assertEqual(parts["a"].getpixel((1,1)),0)
+        self.assertEqual(parts["a"].getpixel((512,512)),255)
+
+
+if __name__ == "__main__":
+    unittest.main()

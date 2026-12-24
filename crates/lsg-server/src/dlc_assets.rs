@@ -12,6 +12,8 @@ struct Overlay {
     packs: BTreeMap<String, String>,
     index: String,
     bundles: BTreeMap<String, String>,
+    #[serde(default)]
+    additions: BTreeMap<String, String>,
 }
 pub(crate) struct Assets {
     pub pin: String,
@@ -51,6 +53,9 @@ impl Assets {
         let mut body = String::new();
         let mut files = BTreeMap::new();
         let mut pending = overlay.bundles;
+        for key in overlay.additions.keys() {
+            ensure!(pending.contains_key(key), "missing media digest {key}");
+        }
         for required in [
             "Banner/DownloadBanner",
             "ScriptActionEncrypt/01",
@@ -67,6 +72,10 @@ impl Assets {
                 body.push_str(line);
                 continue;
             };
+            ensure!(
+                !overlay.additions.contains_key(name),
+                "media collides with base index {name}"
+            );
             let Some(pin) = pending.remove(name) else {
                 body.push_str(line);
                 continue;
@@ -106,6 +115,57 @@ impl Assets {
             files.insert(alias, bytes.clone());
             files.insert(filename, bytes);
         }
+        let expected = lib.native_media()?;
+        ensure!(
+            expected.iter().eq(overlay.additions.keys()),
+            "native media set mismatch"
+        );
+        if !expected.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        for (path, filename) in overlay.additions {
+            let pin = pending.remove(&path).context("missing media digest")?;
+            let audio = path.starts_with("Audio/");
+            let alias = if audio {
+                path.replace('/', "_")
+            } else {
+                format!("{}.unity3d", path.replace('/', "_"))
+            };
+            ensure!(
+                if audio {
+                    filename.len() == 32 && filename.bytes().all(|c| c.is_ascii_hexdigit())
+                } else {
+                    filename.len() == 44
+                        && filename.ends_with(".bin")
+                        && filename.as_bytes()[..40].iter().all(u8::is_ascii_hexdigit)
+                },
+                "invalid media route"
+            );
+            let collision: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM aliases WHERE name=?1 OR hash=?2 UNION ALL SELECT 1 FROM files WHERE name=?2)",
+                [&alias, &filename],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                !collision && !files.contains_key(&filename) && !files.contains_key(&alias),
+                "media collides with existing route"
+            );
+            let blob = read(&alias)?;
+            ensure!(!audio || blob.starts_with(b"CPK "), "expected CPK");
+            ensure!(
+                !blob.is_empty() && hash(&blob) == pin,
+                "invalid media digest"
+            );
+            body.push_str(&format!(
+                "1,SYSTEM,{},{},{}\n",
+                blob.len(),
+                crc32fast::hash(&blob),
+                path
+            ));
+            let bytes = Bytes::from(blob);
+            files.insert(alias, bytes.clone());
+            files.insert(filename, bytes);
+        }
         ensure!(pending.is_empty(), "unknown asset overlay");
         let encoded = lsg_crypto_codec::encode_index(&format!(
             "~{}\n{body}",
@@ -138,6 +198,12 @@ impl Assets {
                 });
                 async move {
                     if let Some((index, bytes)) = file {
+                        if std::env::var_os("LSG_ROUTE_RECEIPTS").is_some() {
+                            eprintln!(
+                                "{}",
+                                serde_json::json!({"dlc_bytes":bytes.len(),"sha256":hash(&bytes)})
+                            );
+                        }
                         let mut builder = Response::builder()
                             .header(
                                 "content-type",

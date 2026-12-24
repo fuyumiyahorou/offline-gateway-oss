@@ -1,6 +1,27 @@
 use super::*;
 
 impl Library {
+    pub fn native_media(&self) -> Result<Set<String>> {
+        let mut paths = Set::new();
+        for p in self.packs.values() {
+            let names: Set<_> = p
+                .story
+                .scenes
+                .iter()
+                .flat_map(|s| &s.timeline)
+                .filter_map(|e| {
+                    e.action
+                        .image()
+                        .map(|(path, _)| path)
+                        .or_else(|| e.action.audio())
+                })
+                .collect();
+            for name in names {
+                ensure!(paths.insert(name), "duplicate native media");
+            }
+        }
+        Ok(paths)
+    }
     pub fn native_packs(&self) -> Map<String, String> {
         self.packs
             .iter()
