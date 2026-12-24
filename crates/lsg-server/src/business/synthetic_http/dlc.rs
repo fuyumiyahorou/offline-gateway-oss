@@ -470,9 +470,31 @@ async fn native_bundle_routes_index_and_unplug() -> Result<()> {
         &root.join("dlc"),
     )?;
     let text = fs::read_to_string(dir.join("avg/0190010010.txt"))?;
-    assert!(text.contains("？1：A.") && text.contains("？2：B.") && text.ends_with("[end]\n"));
+    assert!(
+        text.contains("[r]")
+            && text.contains("？1,1：A.")
+            && text.contains("？2,2：B.")
+            && text.ends_with("[end]\n")
+    );
     c.business.story_mounts.push(dir.clone());
-    let packs = story_dlc::mount(&c)?.unwrap().native_packs();
+    let lib = story_dlc::mount(&c)?.unwrap();
+    let packs = lib.native_packs();
+    let visible = || -> Result<Vec<i64>> {
+        Ok(lib
+            .quest_rows(1, 1)?
+            .iter()
+            .filter(|r| r["clearNum"] == 1)
+            .filter_map(|r| r["questId"].as_i64())
+            .filter(|v| *v >= 1810000021)
+            .collect())
+    };
+    assert_eq!(visible()?, [1810000021]);
+    lib.scenario(1, 1810000011, "A", Some(&[1]))?;
+    assert_eq!(visible()?, [1810000022]);
+    lib.scenario(1, 1810000015, "back", Some(&[]))?;
+    assert_eq!(visible()?, [1810000021]);
+    lib.scenario(1, 1810000011, "B", Some(&[2]))?;
+    assert_eq!(visible()?, [1810000023]);
     fs::write(
         overlay.join("overlay.json"),
         serde_json::to_vec(&json!({"packs":packs,"index":digest(&base),"bundles":bundles}))?,

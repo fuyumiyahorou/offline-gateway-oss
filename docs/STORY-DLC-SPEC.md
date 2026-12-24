@@ -74,7 +74,7 @@ web filenames. For example, `"avg":{"background":10000,"transition":"black"}`.
 Set sprites to up to three objects with integer id and face. Set bgm and
 se to installed local resource identifiers. No recording is bundled.
 Dialogue and labels are literals. Control delimiters are rejected.
-Use one decision per scene. Native routeSelect numbers are one-based.
+Use one decision per scene. Native routeSelect numbers are one-based. Each option carries both its display number and its reported route ID, as in `？1,1：A`. Dialogue is paginated with explicit [r] breaks.
 The server enforces flag guards even if a locked choice is visible.
 
 Each war is a child of the gate list. The response combines mstWar, mstMap,
@@ -225,6 +225,12 @@ Only the server can settle victory at zero HP and open the next quest.
 There are no native party, currency or reward operations. Unknown credentials
 return 401. Stale revisions, invalid actions and incompatible saves return
 409. Refresh with view before retrying.
+
+For native packs each scene reserves its script_id as a virtual clear
+marker in the projected userQuest list. Only the current marker is clear.
+Its mstQuestRelease condition hides sibling paths and follows rewinds.
+The server checks the actual run again on entry. NPC menu wrappers use
+the public quest ID while selection uses the source wrapper ID.
 
 The sole writable store is runtime.root/story-dlc/progress.sqlite. A row
 per (account, pack) holds the story digest, revision, run, slots and ending

@@ -15,7 +15,7 @@ impl Library {
     }
     pub fn pin(&self) -> Result<String> {
         Ok(hash(&serde_json::to_vec(&(
-            "native-1",
+            "native-2",
             self.packs.values().map(|p| &p.manifest).collect::<Vec<_>>(),
         ))?))
     }
@@ -69,7 +69,14 @@ impl Library {
                     x.goto_scene.as_ref() == Some(&s.id)
                         || x.choices.iter().any(|c| c.goto_scene == s.id)
                 });
-                if index > 0
+                // Native clients evaluate clear gates locally. Project the current
+                // scene as a virtual clear at its collision-checked script ID.
+                if story.native.is_some() && !rewind {
+                    add(
+                        "mstQuestRelease",
+                        json!({"questId":q,"type":1,"targetId":s.script_id,"value":0,"openLimit":0,"imagePriority":0,"closedMessageId":0}),
+                    );
+                } else if index > 0
                     && !rewind
                     && let Some(parent) = parents.next()
                     && parents.next().is_none()
@@ -152,6 +159,10 @@ impl Library {
                     .as_array()
                     .context("completion set")?
                     .contains(&json!(s.quest_id));
+                if pack.story.native.is_some() {
+                    let active = i32::from(state["run"]["scene"] == s.id);
+                    rows.push(json!({"userId":user,"questId":s.script_id,"questPhase":active,"clearNum":active,"challengeNum":active,"status":0,"isNew":false,"isEternalOpen":false,"expireAt":0,"createdAt":at,"updatedAt":at,"lastStartedAt":at}));
+                }
                 let clear = i32::from(done);
                 rows.push(json!({"userId":user,"questId":s.quest_id,"questPhase":clear,"clearNum":clear,"challengeNum":clear,"status":0,"isNew":!done,"isEternalOpen":false,"expireAt":0,"createdAt":at,"updatedAt":at,"lastStartedAt":at}));
             }

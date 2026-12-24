@@ -723,6 +723,7 @@ impl Gateway {
             };
             return Ok(packet(nid, success, json!({"userQuest":quests}), at));
         }
+        let mut dlc_menu = None;
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.clone()) {
             if matches!(
                 path,
@@ -738,6 +739,7 @@ impl Gateway {
                 if path == "/battle/setup" {
                     return self.dlc_setup(&lib, index, q, &fields, at);
                 }
+                dlc_menu = Some(q);
             }
             if path == "/battle/result"
                 && retirement.is_none()
@@ -829,6 +831,19 @@ impl Gateway {
                 } else {
                     social::read(&self.master, &self.slots, index, path, &fields, at)?
                 };
+            // Selection validates the source wrapper ID, but the client filters by public quest.
+            if let Some(q) = dlc_menu {
+                for zone in ["updated", "replaced"] {
+                    if let Some(rows) = payload["cache"][zone]
+                        .get_mut("npcFollower")
+                        .and_then(Value::as_array_mut)
+                    {
+                        for row in rows {
+                            row["questId"] = json!(q);
+                        }
+                    }
+                }
+            }
             if path == "/follower/list"
                 && fields.get("questId") == Some(&json!(teaching_support::QUEST))
                 && fields.get("questPhase") == Some(&json!(1))

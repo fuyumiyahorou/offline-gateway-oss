@@ -139,6 +139,34 @@ struct Stage {
     transition: Option<String>,
 }
 
+// The native message renderer does not wrap runs of Latin text.
+// Limit each page to two lines and preserve word boundaries where possible.
+fn pages(text: &str) -> Vec<String> {
+    let mut rest = text.trim();
+    let mut rows = Vec::new();
+    while !rest.is_empty() {
+        let mut width = 0;
+        let mut split = rest.len();
+        let mut space = None;
+        for (offset, ch) in rest.char_indices() {
+            if ch.is_whitespace() {
+                space = Some(offset);
+            }
+            width += if ch.is_ascii() && !ch.is_ascii_uppercase() {
+                1
+            } else {
+                2
+            };
+            if width > 43 {
+                split = space.unwrap_or(offset);
+                break;
+            }
+        }
+        rows.push(rest[..split].trim_end());
+        rest = rest[split..].trim_start();
+    }
+    rows.chunks(2).map(|pair| pair.join("[r]")).collect()
+}
 fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
     let default = Stage::default();
     let stage = scene.and_then(|s| s.avg.as_ref()).unwrap_or(&default);
@@ -178,11 +206,15 @@ fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
     if let Some(s) = scene {
         for text in &s.dialogue {
             literal(text)?;
-            lines.extend(["＠".into(), format!("{text}[k]"), String::new()]);
+            for page in pages(text) {
+                lines.extend(["＠".into(), format!("{page}[k]"), String::new()]);
+            }
         }
         for (i, c) in s.choices.iter().enumerate() {
             literal(&c.label)?;
-            lines.push(format!("？{}：{}", i + 1, c.label));
+            // The second number is the route returned by the client.
+            let route = i + 1;
+            lines.push(format!("？{route},{route}：{}", c.label));
         }
         if !s.choices.is_empty() {
             lines.push("？！".into());
