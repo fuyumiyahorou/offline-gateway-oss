@@ -155,6 +155,8 @@ fn retained_servant(master: &Value, tables: &Value, storage: bool) -> Result<()>
     ensure!(found, "at least one owned servant must remain");
     Ok(())
 }
+const MAX_INVENTORY_SELECTION: usize = 16_384;
+
 fn selection(fields: &Fields, name: &str, maximum: usize, packets: bool) -> Result<Vec<i64>> {
     let values = array_field(fields, name)?;
     ensure!(values.len() <= maximum, "inventory selection exceeds bound");
@@ -181,7 +183,7 @@ fn selection(fields: &Fields, name: &str, maximum: usize, packets: bool) -> Resu
 pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields) -> Result<Value> {
     idle(tables)?;
     unique_inventory(tables)?;
-    let ids = selection(fields, "userSvtIds", 16384, false)?;
+    let ids = selection(fields, "userSvtIds", MAX_INVENTORY_SELECTION, false)?;
     ensure!(!ids.is_empty(), "empty storage selection");
     let takeout = path == "/storage/takeout";
     let (source, target) = if takeout {
@@ -278,8 +280,14 @@ pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields)
 pub fn sell(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
     idle(tables)?;
     unique_inventory(tables)?;
-    let cards = selection(fields, "sellData", 99, true)?;
-    let codes = selection(fields, "sellCommandCode", 99, true)?;
+    // Bulk selection can include the entire inventory. Each packet must
+    // still refer to a distinct instance in its own inventory namespace.
+    let sale = |field, table| {
+        let available = rows(tables, table)?.len();
+        selection(fields, field, available.min(MAX_INVENTORY_SELECTION), true)
+    };
+    let cards = sale("sellData", "userSvt")?;
+    let codes = sale("sellCommandCode", "userCommandCode")?;
     if !codes.is_empty() {
         unique_codes(tables)?;
     }

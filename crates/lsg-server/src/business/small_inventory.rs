@@ -202,6 +202,51 @@ fn sell(m: &Value, t: &mut Value, id: i64) -> Result<Value> {
         AT,
     )
 }
+#[test]
+fn bulk_sale_uses_inventory_bounds_and_preserves_protections() -> Result<()> {
+    let m = master();
+    let mut t = acquire(&m)?;
+    let card = |id| json!({"userId":1,"id":id,"svtId":1,"status":0,"treasureDeviceLv1":1});
+    t["userSvt"] = Value::Array((1..=756).map(card).collect());
+    t["userCommandCode"] = Value::Array(
+        (1..=100)
+            .map(|id| json!({"userId":1,"id":id,"commandCodeId":1}))
+            .collect(),
+    );
+    let batch = |n| Value::Array((1..=n).map(|id| json!({"id":id,"num":1})).collect());
+    let submit = |t: &mut Value, cards: Value, codes: Value| {
+        inventory::sell(
+            &m,
+            t,
+            &fields(json!({"sellData":cards,"sellCommandCode":codes})),
+            AT,
+        )
+    };
+    for n in [99, 100, 755] {
+        let mut copy = t.clone();
+        submit(&mut copy, batch(n), json!([]))?;
+        assert_eq!(rows(&copy, "userSvt")?.len(), 756 - n);
+        assert_eq!(copy["userGame"][0]["qp"], 1000 + n);
+        assert_eq!(rows(&copy, "userCommandCode")?.len(), 100);
+    }
+    let mut duplicate = batch(755);
+    duplicate[754]["id"] = json!(1);
+    let before = t.clone();
+    assert!(submit(&mut t, duplicate, json!([])).is_err());
+    assert!(submit(&mut t, batch(757), json!([])).is_err());
+    assert!(submit(&mut t, json!([]), batch(101)).is_err());
+    assert_eq!(t, before);
+    t["userSvt"][754]["status"] = json!(1);
+    let locked = t.clone();
+    assert!(submit(&mut t, batch(755), batch(100)).is_err());
+    assert_eq!(t, locked);
+    submit(&mut t, json!([]), batch(100))?;
+    assert!(rows(&t, "userCommandCode")?.is_empty());
+    assert_eq!(t["userSvt"], locked["userSvt"]);
+    assert_eq!(t["userGame"][0]["qp"], 1100);
+    Ok(())
+}
+
 fn move_card(m: &Value, t: &mut Value, id: i64, out: bool) -> Result<Value> {
     inventory::transfer(
         m,
