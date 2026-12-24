@@ -1,0 +1,234 @@
+use super::*;
+
+impl Library {
+    pub fn pin(&self) -> Result<String> {
+        Ok(hash(&serde_json::to_vec(&(
+            "native-1",
+            self.packs.values().map(|p| &p.manifest).collect::<Vec<_>>(),
+        ))?))
+    }
+    pub fn overlay(&self) -> Result<Value> {
+        let mut out = json!({"mstWar":[],"mstMap":[],"mstSpot":[],"mstQuest":[],"mstQuestPhase":[],"mstQuestRelease":[]});
+        for pack in self.packs.values() {
+            let story = &pack.story;
+            let war = story.war_id;
+            let title = &story.title;
+            let mut add = |name: &str, row: Value| out[name].as_array_mut().unwrap().push(row);
+            add(
+                "mstWar",
+                json!({"id":war,"parentWarId":9999,"bannerId":war,"name":title,"longName":title,"priority":1020,"age":"-","assetId":0,"bgmId":0,"coordinates":[[],[]],"emptyMessage":"-","eventId":0,"flag":0,"headerImageId":0,"lastQuestId":0,"mapImageH":0,"mapImageId":0,"mapImageW":0,"materialParentWarId":0,"materialPriority":0,"parentBlankEarthSpotId":0,"scriptId":"NONE","startType":0,"targetId":0}),
+            );
+            add(
+                "mstMap",
+                json!({"id":war,"warId":war,"bgmId":0,"headerImageId":0,"mapImageH":0,"mapImageW":0,"mapImageId":0,"script":{}}),
+            );
+            for (index, (s, q)) in story
+                .scenes
+                .iter()
+                .map(|s| (s, s.quest_id))
+                .chain(story.rewind_id.map(|id| (&story.scenes[0], id)))
+                .enumerate()
+            {
+                let rewind = Some(q) == story.rewind_id;
+                let combat = !rewind && s.battle_encounter.is_some();
+                if !rewind {
+                    add(
+                        "mstSpot",
+                        json!({"id":s.spot_id,"warId":war,"mapId":war,"name":s.id,"activeCondType":1,"activeTargetId":0,"activeTargetValue":0,"closedMessage":"","dispCondType1":1,"dispCondType2":1,"dispTargetId1":0,"dispTargetId2":0,"dispTargetValue1":0,"dispTargetValue2":0,"flag":0,"imageId":0,"imageOfsX":0,"imageOfsY":0,"joinSpotIds":[],"nameOfsX":0,"nameOfsY":0,"nextOfsX":0,"nextOfsY":0,"questOfsX":0,"questOfsY":0,"script":{},"x":0,"y":0}),
+                    );
+                }
+                let script = if rewind { q } else { s.script_id };
+                let label = if rewind { "Rewind checkpoint" } else { &s.id };
+                add(
+                    "mstQuest",
+                    json!({"id":q,"spotId":s.spot_id,"name":label,"type":5,"flag":if combat {0}else{2},"priority":999999-index as i64,"actConsume":0,"afterActionVals":[],"afterClear":3,"bannerId":0,"bannerType":0,"beforeActionVals":[],"chaldeaGateCategory":1,"chapterId":0,"chapterSubId":0,"chapterSubStr":"","charaIconId":0,"closedAt":2147483647,"consumeType":1,"displayHours":0,"forceOperation":0,"giftIconId":0,"giftId":0,"hasStartAction":1,"iconId":0,"intervalHours":0,"nameRuby":"","noticeAt":1,"openedAt":1,"recommendLv":"1","scriptQuestId":script}),
+                );
+                add(
+                    "mstQuestPhase",
+                    json!({"questId":q,"phase":1,"battleBgId":20600,"battleBgType":0,"classIds":if combat {vec![5]}else{vec![]},"friendshipExp":0,"giftId":0,"individuality":[],"isNpcOnly":false,"playerExp":0,"questSelect":null,"script":{}}),
+                );
+                // Only unambiguous predecessors can be represented by a static clear gate.
+                let mut parents = story.scenes.iter().filter(|x| {
+                    x.goto_scene.as_ref() == Some(&s.id)
+                        || x.choices.iter().any(|c| c.goto_scene == s.id)
+                });
+                if index > 0
+                    && !rewind
+                    && let Some(parent) = parents.next()
+                    && parents.next().is_none()
+                {
+                    add(
+                        "mstQuestRelease",
+                        json!({"questId":q,"type":1,"targetId":parent.quest_id,"value":0,"openLimit":0,"imagePriority":0,"closedMessageId":0}),
+                    );
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Library {
+    fn owner(&self, q: u32) -> Option<&Pack> {
+        self.packs.values().find(|pack| {
+            pack.story.rewind_id == Some(q) || pack.story.scenes.iter().any(|s| s.quest_id == q)
+        })
+    }
+    pub fn contains(&self, q: u32) -> bool {
+        self.owner(q).is_some()
+    }
+    pub fn scenario(&self, user: u64, q: u32, key: &str, choices: Option<&[i64]>) -> Result<()> {
+        let pack = self.owner(q).context("unknown native quest")?;
+        let story = &pack.story;
+        ensure!((1..=128).contains(&key.len()), "invalid operation key");
+        transact(self, &user.to_string(), pack, |p| {
+            let fingerprint = hash(&serde_json::to_vec(&(q, choices))?);
+            let key = hash(key.as_bytes());
+            if choices.is_some()
+                && let Some(old) = p.native_keys.get(&key)
+            {
+                ensure!(old == &fingerprint, "operation conflict");
+                return Ok(());
+            }
+            let rewind = story.rewind_id == Some(q);
+            let s = story.scene(&p.run.scene)?;
+            ensure!(
+                rewind || (s.quest_id == q && s.battle_encounter.is_none()),
+                "inactive scene"
+            );
+            let Some(route) = choices else { return Ok(()) };
+            let action = if rewind {
+                ensure!(route.is_empty(), "unexpected route");
+                Action::Load {
+                    slot: format!("auto-{}", story.scenes[0].id),
+                }
+            } else if !s.choices.is_empty() {
+                ensure!(route.len() == 1 && route[0] > 0, "one choice required");
+                Action::Choose {
+                    index: usize::try_from(route[0] - 1)?,
+                }
+            } else {
+                ensure!(route.is_empty(), "unexpected route");
+                if s.ending_id.is_some() {
+                    return Ok(());
+                }
+                Action::Advance
+            };
+            p.apply(
+                story,
+                Request {
+                    revision: Some(p.revision),
+                    action,
+                },
+            )?;
+            p.native_keys.insert(key, fingerprint);
+            Ok(())
+        })?;
+        Ok(())
+    }
+    pub fn quest_rows(&self, user: u64, at: i64) -> Result<Vec<Value>> {
+        let mut rows = Vec::new();
+        for pack in self.packs.values() {
+            let state = transact(self, &user.to_string(), pack, |_| Ok(()))?;
+            for s in &pack.story.scenes {
+                let done = state["run"]["completed"]
+                    .as_array()
+                    .context("completion set")?
+                    .contains(&json!(s.quest_id));
+                let clear = i32::from(done);
+                rows.push(json!({"userId":user,"questId":s.quest_id,"questPhase":clear,"clearNum":clear,"challengeNum":clear,"status":0,"isNew":!done,"isEternalOpen":false,"expireAt":0,"createdAt":at,"updatedAt":at,"lastStartedAt":at}));
+            }
+        }
+        Ok(rows)
+    }
+}
+
+impl Library {
+    pub fn source(&self, q: u32) -> Option<u32> {
+        self.owner(q)?
+            .story
+            .scenes
+            .iter()
+            .find(|s| s.quest_id == q)?
+            .battle_encounter
+            .as_ref()?
+            .source_quest
+    }
+    pub fn battle_sources(&self) -> Vec<(u32, u32)> {
+        self.packs
+            .values()
+            .flat_map(|p| p.story.scenes.iter())
+            .filter_map(|s| Some((s.quest_id, s.battle_encounter.as_ref()?.source_quest?)))
+            .collect()
+    }
+    pub fn start_battle(
+        &self,
+        user: u64,
+        q: u32,
+        key: &str,
+        build: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
+        let pack = self.owner(q).context("unknown quest")?;
+        let mut snapshot = Value::Null;
+        transact(self, &user.to_string(), pack, |p| {
+            let scene = pack.story.scene(&p.run.scene)?;
+            ensure!(
+                q == scene.quest_id && p.run.hp > 0 && self.source(q).is_some(),
+                "locked encounter"
+            );
+            if let Some(active) = &p.encounter {
+                ensure!(active["key"] == key, "another battle active");
+                snapshot = active.clone();
+            } else {
+                snapshot = build()?;
+                ensure!(snapshot["battle"]["id"].is_i64(), "missing battle ID");
+                snapshot["key"] = json!(key);
+                p.encounter = Some(snapshot.clone());
+                p.revision += 1;
+            }
+            Ok(())
+        })?;
+        Ok(snapshot)
+    }
+    pub fn settle_battle(
+        &self,
+        user: u64,
+        id: i64,
+        won: bool,
+        validate: impl FnOnce(&Value) -> Result<()>,
+    ) -> Result<u32> {
+        let mut validate = Some(validate);
+        for pack in self.packs.values() {
+            let mut found = None;
+            transact(self, &user.to_string(), pack, |p| {
+                let Some(snapshot) = &p.encounter else {
+                    return Ok(());
+                };
+                if snapshot["battle"]["id"] != id {
+                    return Ok(());
+                }
+                validate.take().context("duplicate battle")?(snapshot)?;
+                let scene = pack.story.scene(&p.run.scene)?;
+                found = Some(scene.quest_id);
+                p.encounter = None;
+                if won {
+                    p.run.hp = 0;
+                    p.apply(
+                        &pack.story,
+                        Request {
+                            revision: Some(p.revision),
+                            action: Action::Advance,
+                        },
+                    )?;
+                } else {
+                    p.revision += 1;
+                }
+                Ok(())
+            })?;
+            if let Some(q) = found {
+                return Ok(q);
+            }
+        }
+        anyhow::bail!("no active native encounter")
+    }
+}

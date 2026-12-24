@@ -56,6 +56,7 @@ pub mod command_spells;
 mod commands;
 mod costume;
 mod craft;
+mod dlc_battle;
 pub mod economy_rules;
 mod event_party;
 mod friend_gacha;
@@ -250,6 +251,16 @@ fn canonical_code(code: &str) -> Result<String> {
 fn packet(nid: &str, success: Value, tables: Value, at: i64) -> Value {
     native_packet::packet((!nid.is_empty()).then_some(nid), success, tables, at)
         .expect("internally generated native response and daily notice")
+}
+fn dlc_quests(lib: &story_dlc::Library, user: u64, tables: &Value, at: i64) -> Result<Value> {
+    let mut quests = tables["userQuest"]
+        .as_array()
+        .context("quest progress")?
+        .to_vec();
+    for row in lib.quest_rows(user, at)? {
+        quests.push(serde_json::to_value(row)?);
+    }
+    Ok(json!(quests))
 }
 fn revision(db: &Connection) -> Result<i64> {
     Ok(db.query_row(
@@ -680,6 +691,61 @@ impl Gateway {
             )?;
             i
         };
+        if story_engine::ROUTES.contains(&path)
+            && let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref())
+            && let Ok(q) = u32::try_from(number(&fields, "questId")?)
+            && lib.contains(q)
+        {
+            let (_, phase, route) = story_engine::Engine::fields(path, &fields)?;
+            ensure!(phase == 1, "invalid native story phase");
+            let choices: Vec<i64> = serde_json::from_value(route)?;
+            let slot = &self.slots[index];
+            let user = slot.identity.user_id;
+            let setup = path == "/battle/setupScenario";
+            let old = dlc_quests(lib, user, &slot.tables, at)?;
+            lib.scenario(
+                user,
+                q,
+                text(&fields, "idempotencyKey")?,
+                (!setup).then_some(choices.as_slice()),
+            )?;
+            let quests = dlc_quests(lib, user, &slot.tables, at)?;
+            let (nid, success) = if setup {
+                ("battle_setup_scenario", json!({}))
+            } else {
+                (
+                    "battle_scenario",
+                    json!({"battleId":0,"battleResult":1,"freeShopIds":[],"returnRarePriShopIds":[],"oldUserGame":slot.tables["userGame"],"oldUserQuest":old,"oldUserSvt":slot.tables["userSvt"],"oldUserSvtCollection":slot.tables["userSvtCollection"],"oldUserEquip":[],"phaseClearQp":0,"originalPhaseClearQp":0,"friendshipExpBase":0,"rewardInfos":[]}),
+                )
+            };
+            return Ok(packet(nid, success, json!({"userQuest":quests}), at));
+        }
+        if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.clone()) {
+            if matches!(
+                path,
+                "/follower/list" | "/follower/recommendSupportList" | "/battle/setup"
+            ) && let Some(q) = fields
+                .get("questId")
+                .and_then(Value::as_i64)
+                .and_then(|v| u32::try_from(v).ok())
+                && lib.contains(q)
+            {
+                let source = lib.source(q).context("no combat source")?;
+                fields.insert("questId".into(), json!(source));
+                if path == "/battle/setup" {
+                    return self.dlc_setup(&lib, index, q, &fields, at);
+                }
+            }
+            if path == "/battle/result"
+                && retirement.is_none()
+                && rows(&self.slots[index].tables, "battle")?.is_empty()
+            {
+                let report = lsg_crypto_codec::battle::decode_result(text(&fields, "result")?)?;
+                if report["battleId"].as_i64().is_some_and(dlc_battle::owns) {
+                    return self.dlc_result(&lib, index, &report, at);
+                }
+            }
+        }
         if native_friends::ROUTES.contains(&path) {
             let mut payload = native_friends::coordinate(
                 &self.config,
@@ -1932,6 +1998,9 @@ impl Gateway {
             periodic::weekly_project(&mut projection, &slot.counters, at)?;
             account::wallet_projection(&mut projection)?;
             projection["mstBanner"] = account::banners(&self.config);
+            if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref()) {
+                projection["userQuest"] = dlc_quests(lib, slot.identity.user_id, &projection, at)?;
+            }
         }
         if matches!(path, "/mission/receive" | "/eventMission/receive") {
             let mut current = self.missions.project(&slot.tables, &slot.counters, at)?;
@@ -2160,6 +2229,9 @@ impl Gateway {
         let mut db = Connection::open(self.config.runtime.cache.join("versions.sqlite"))?;
         if let Some(data) = self.pack.as_ref().and_then(|p| p.history.as_ref()) {
             identity["history_v3"] = json!(digest(&lsg_crypto_codec::json_encode(data)?));
+        }
+        if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref()) {
+            identity["story_dlc"] = json!(lib.pin()?);
         }
         // A fresh companion may start with an empty version ledger while
         // Unity still holds the previous release's first dateVer.
@@ -2394,7 +2466,17 @@ pub fn shared_router(gateway: Arc<Mutex<Gateway>>) -> Result<Router> {
             );
         }
     }
-    Ok(router.with_state(gateway))
+    let lib = gateway
+        .lock()
+        .map_err(|_| anyhow::anyhow!("gateway lock"))?
+        .pack
+        .as_ref()
+        .and_then(|p| p.dlc.clone());
+    let router = router.with_state(gateway);
+    Ok(match lib {
+        Some(lib) => story_dlc::routes(router, lib),
+        None => router,
+    })
 }
 
 // Unity reads terminal image URLs from the compressed bootstrap, independently

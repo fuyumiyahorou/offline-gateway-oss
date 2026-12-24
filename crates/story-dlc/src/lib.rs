@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod runtime;
-pub use runtime::attach;
+pub use runtime::{Library, attach, mount, routes};
 type Flags = Map<String, Flag>;
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -24,6 +24,8 @@ struct Story {
     version: String,
     title: String,
     war_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rewind_id: Option<u32>,
     scenes: Vec<Scene>,
 }
 #[derive(Serialize, Deserialize)]
@@ -53,6 +55,8 @@ struct Scene {
 struct Battle {
     name: String,
     hp: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_quest: Option<u32>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,6 +136,10 @@ impl Story {
             Ok(())
         };
         reserve("war", self.war_id)?;
+        if let Some(id) = self.rewind_id {
+            reserve("rewind", id)?;
+            ensure!(!first.choices.is_empty(), "rewind requires an entry branch");
+        }
         let mut names = Set::new();
         let mut files = Files::new();
         files.insert("story.json".into(), serde_json::to_vec(self)?);

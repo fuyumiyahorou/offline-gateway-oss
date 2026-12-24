@@ -2762,7 +2762,7 @@ impl Engine {
         battle_snapshot::project(&mut success, tables, &battle)?;
         Ok(success)
     }
-    fn snapshot(&self, tables: &Value, report: &Value) -> Result<Value> {
+    pub(super) fn snapshot(&self, tables: &Value, report: &Value) -> Result<Value> {
         ensure!(
             rows(tables, "battle")?.len() == 1,
             "one active battle required"

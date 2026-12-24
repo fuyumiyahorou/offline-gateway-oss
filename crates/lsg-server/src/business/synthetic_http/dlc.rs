@@ -316,3 +316,113 @@ async fn separate_packs_and_verified_media() -> Result<()> {
     assert!(story_dlc::attach(Router::new(), &c).is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn signed_native_story_rewind() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (mut c, who) = registered(root).await?;
+    let file = c.runtime.saves.join("account-000000001.sqlite");
+    let before = fs::read(&file)?;
+    c.business
+        .story_mounts
+        .push(story_dlc::compile(source(), &root.join("dlc"))?);
+    c.business
+        .story_accounts
+        .insert("1".into(), digest(A.as_bytes()));
+    let app = router(&c)?;
+    let native = master(&app).await?;
+    for (table, key, id) in [
+        ("mstWar", "id", 1800000000),
+        ("mstSpot", "id", 1800000001),
+        ("mstQuest", "id", 1800000015),
+        ("mstQuestPhase", "questId", 1800000013),
+        ("mstQuestRelease", "questId", 1800000014),
+    ] {
+        assert!(
+            rows(&native, table)?.iter().any(|r| r[key] == id),
+            "{table}"
+        );
+    }
+    let send = |q: i64, route: Option<Vec<i64>>, key: &str| {
+        let mut fields = json!({"questId":q,"questPhase":1});
+        let path = if let Some(r) = route {
+            fields["routeSelect"] = json!(r);
+            "/battle/scenario"
+        } else {
+            "/battle/setupScenario"
+        };
+        super::super::request(&who, path, fields, key, false)
+    };
+    call(&app, send(1800000011, None, "setup")?).await?;
+    for _ in 0..2 {
+        call(&app, send(1800000011, Some(vec![1]), "a")?).await?;
+    }
+    call(&app, send(1800000012, Some(vec![]), "end")?).await?;
+    let view = json!({"action":"view"});
+    let bad = act(&app, A, view.clone(), 200).await?;
+    assert_eq!(bad["endings"], json!(["bad"]));
+    assert_eq!(bad["revision"], 1);
+    call(&app, send(1800000015, Some(vec![]), "rewind")?).await?;
+    let back = act(&app, A, view.clone(), 200).await?;
+    assert_eq!(back["run"]["completed"], json!([]));
+    assert_eq!(back["run"]["flags"], json!({}));
+    assert_eq!(back["endings"], bad["endings"]);
+    call(&app, send(1800000011, Some(vec![2]), "b")?).await?;
+    let state = act(&app, A, view, 200).await?;
+    assert_eq!(state["run"]["scene"], "reef");
+    assert_eq!(state["run"]["flags"]["trust"], 2);
+    assert!(
+        call(&app, send(1800000013, Some(vec![]), "skip")?)
+            .await
+            .is_err()
+    );
+    drop(app);
+    assert!(before == fs::read(file)?);
+    Ok(())
+}
+
+#[test]
+fn frozen_encounter_rejects_stale_and_nonwinning_results() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut c = profile(root)?;
+    c.business
+        .story_mounts
+        .push(story_dlc::compile(source(), &root.join("dlc"))?);
+    c.business
+        .story_accounts
+        .insert("1".into(), digest(A.as_bytes()));
+    let lib = story_dlc::mount(&c)?.unwrap();
+    let q = 1800000013;
+    let begin = |id: i64| {
+        lib.start_battle(1, q, &id.to_string(), || {
+            Ok(serde_json::from_str(&format!(
+                r#"{{"battle":{{"id":{id}}}}}"#
+            ))?)
+        })
+    };
+    assert!(begin(1).is_err());
+    lib.scenario(1, 1800000011, "branch", Some(&[2]))?;
+    begin(2)?;
+    assert!(lib.settle_battle(2, 2, true, |_| Ok(())).is_err());
+    assert!(
+        lib.settle_battle(1, 2, true, |_| anyhow::bail!("invalid action"))
+            .is_err()
+    );
+    lib.settle_battle(1, 2, false, |_| Ok(()))?;
+    assert!(lib.settle_battle(1, 2, true, |_| Ok(())).is_err());
+    begin(3)?;
+    lib.scenario(1, 1800000015, "rewind", Some(&[]))?;
+    assert!(lib.settle_battle(1, 3, true, |_| Ok(())).is_err());
+    lib.scenario(1, 1800000011, "branch2", Some(&[2]))?;
+    begin(4)?;
+    lib.settle_battle(1, 4, true, |_| Ok(()))?;
+    lib.scenario(1, 1800000014, "end", Some(&[]))?;
+    assert!(
+        lib.quest_rows(1, 1)?
+            .iter()
+            .any(|r| r["questId"] == 1800000014 && r["clearNum"] == 1)
+    );
+    Ok(())
+}

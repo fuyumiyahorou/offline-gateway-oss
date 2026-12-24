@@ -243,8 +243,9 @@ pub fn router_shared(
             Some(g) => business::shared_router(g)?,
             None => business::router(config)?,
         });
+    } else {
+        router = story_dlc::attach(router, config)?;
     }
-    let router = story_dlc::attach(router, config)?;
     let hosts = Arc::new(config.network.allowed_hosts.clone());
     Ok(
         router.layer(middleware::from_fn(move |request: Request, next: Next| {

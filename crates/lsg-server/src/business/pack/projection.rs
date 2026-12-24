@@ -211,7 +211,15 @@ impl Pack {
                 out.flush()?;
             }
         }
-        for table in ["mstWarAdd", "mstTreasureDeviceLv"] {
+        let extra = self
+            .native_rows
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys().map(String::as_str));
+        for table in ["mstWarAdd", "mstTreasureDeviceLv"]
+            .into_iter()
+            .chain(extra)
+        {
             if !names.contains(table) {
                 continue;
             }
@@ -231,8 +239,40 @@ impl Pack {
             if table == "mstWarAdd" {
                 let source: Value = read(&self.db, "table", &table)?;
                 restore_terminal_rules(&mut view, &source)?;
-            } else {
+            } else if table == "mstTreasureDeviceLv" {
                 starter_locked_np_display(&mut view)?;
+            } else {
+                let rows = view.as_array_mut().context("native projection table")?;
+                let mut overlay = self.native_rows[table].clone();
+                if matches!(table, "mstStage" | "mstQuestPhase")
+                    && let Some(lib) = &self.dlc
+                {
+                    for (id, source) in lib.battle_sources() {
+                        for base in rows
+                            .iter()
+                            .filter(|row| row["questId"] == i64::from(source))
+                        {
+                            if table == "mstStage" && base["questPhase"] == 1 {
+                                let mut stage = base.clone();
+                                stage["questId"] = json!(id);
+                                overlay.as_array_mut().context("stages")?.push(stage);
+                            } else if table == "mstQuestPhase" && base["phase"] == 1 {
+                                let phase = overlay
+                                    .as_array_mut()
+                                    .context("phases")?
+                                    .iter_mut()
+                                    .find(|r| r["questId"] == i64::from(id))
+                                    .context("missing encounter")?;
+                                for key in
+                                    ["classIds", "battleBgId", "battleBgType", "individuality"]
+                                {
+                                    phase[key] = base[key].clone();
+                                }
+                            }
+                        }
+                    }
+                }
+                rows.extend(overlay.as_array().context("native rows")?.iter().cloned());
             }
             let mut out = std::io::BufWriter::new(std::fs::File::create(dir.path().join(table))?);
             write_canonical(&mut out, &view)?;

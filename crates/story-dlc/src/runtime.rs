@@ -14,13 +14,14 @@ struct Pack {
     manifest: Manifest,
     files: Map<String, bytes::Bytes>,
 }
-struct Library {
+pub struct Library {
     master: bytes::Bytes,
     packs: Map<String, Pack>,
     accounts: Map<String, String>,
     db: Mutex<Connection>,
 }
 type Shared = Arc<Library>;
+mod native;
 
 fn project(root: &Path, ids: &Map<u32, String>, packs: &Map<String, Pack>) -> Result<bytes::Bytes> {
     let mut view = json!({"mstWar":[],"mstSpot":[],"mstQuest":[],"mstQuestRelease":[]});
@@ -42,6 +43,7 @@ fn project(root: &Path, ids: &Map<u32, String>, packs: &Map<String, Pack>) -> Re
             && !name.contains("Script")
             && !name.contains("Quest")
             && !name.contains("War")
+            && name != "mstMap"
             && !name.contains("Spot")
         {
             continue;
@@ -49,8 +51,18 @@ fn project(root: &Path, ids: &Map<u32, String>, packs: &Map<String, Pack>) -> Re
         let data: Vec<Value> =
             rmp_serde::from_slice(row.get_ref(1)?.as_blob()?).with_context(|| name.clone())?;
         for record in &data {
-            for field in ["id", "warId", "spotId", "questId", "scriptId", "script"] {
-                if field == "id" && !primary && !name.contains("Script") {
+            for field in [
+                "id",
+                "warId",
+                "spotId",
+                "questId",
+                "scriptId",
+                "script",
+                "bannerId",
+                "mapId",
+                "scriptQuestId",
+            ] {
+                if field == "id" && name != "mstMap" && !primary && !name.contains("Script") {
                     continue;
                 }
                 let v = &record[field];
@@ -86,6 +98,12 @@ fn project(root: &Path, ids: &Map<u32, String>, packs: &Map<String, Pack>) -> Re
 }
 
 pub fn attach(router: Router, c: &lsg_config::Config) -> Result<Router> {
+    Ok(match mount(c)? {
+        Some(lib) => routes(router, lib),
+        None => router,
+    })
+}
+pub fn mount(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
     let mut packs = Map::new();
     let mut ids = Map::new();
     for root in &c.business.story_mounts {
@@ -110,7 +128,7 @@ pub fn attach(router: Router, c: &lsg_config::Config) -> Result<Router> {
             }
         }
         files.remove("story.json");
-        for id in std::iter::once(story.war_id).chain(
+        for id in std::iter::once(story.war_id).chain(story.rewind_id).chain(
             story
                 .scenes
                 .iter()
@@ -135,7 +153,7 @@ pub fn attach(router: Router, c: &lsg_config::Config) -> Result<Router> {
         );
     }
     if packs.is_empty() {
-        return Ok(router);
+        return Ok(None);
     }
     let master = project(
         c.business
@@ -157,7 +175,10 @@ pub fn attach(router: Router, c: &lsg_config::Config) -> Result<Router> {
             "invalid or duplicate story account token"
         );
     }
-    ensure!(!accounts.is_empty(), "configure story_accounts");
+    ensure!(
+        !accounts.is_empty() || c.business.enabled,
+        "configure story_accounts"
+    );
     let dir = c.runtime.root.join("story-dlc");
     fs::create_dir_all(&dir)?;
     let path = dir.join("progress.sqlite");
@@ -177,7 +198,10 @@ pub fn attach(router: Router, c: &lsg_config::Config) -> Result<Router> {
         accounts,
         db: Mutex::new(db),
     });
-    Ok(router.merge(
+    Ok(Some(lib))
+}
+pub fn routes(router: Router, lib: Arc<Library>) -> Router {
+    router.merge(
         Router::new()
             .route(
                 "/story-dlc",
@@ -193,7 +217,7 @@ pub fn attach(router: Router, c: &lsg_config::Config) -> Result<Router> {
             .route("/story-dlc/{pack}/control", post(control))
             .route("/story-dlc/{pack}/{*path}", get(file))
             .with_state(lib),
-    ))
+    )
 }
 async fn catalog(State(lib): State<Shared>) -> Json<Value> {
     Json(json!(
@@ -239,6 +263,10 @@ struct Progress {
     run: Run,
     slots: Map<String, Run>,
     endings: Set<String>,
+    #[serde(default)]
+    native_keys: Map<String, String>,
+    #[serde(default)]
+    encounter: Option<Value>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -297,6 +325,11 @@ impl Progress {
             return Ok(());
         }
         ensure!(req.revision == Some(self.revision), "stale request");
+        ensure!(
+            self.encounter.is_none() || matches!(req.action, Action::Load { .. }),
+            "battle in progress"
+        );
+        self.encounter = None;
         self.revision += 1;
         let choice = match req.action {
             Action::View => unreachable!(),
@@ -330,6 +363,14 @@ impl Progress {
     }
 }
 fn execute(lib: &Library, account: &str, pack: &Pack, req: Request) -> Result<Value> {
+    transact(lib, account, pack, |p| p.apply(&pack.story, req))
+}
+fn transact(
+    lib: &Library,
+    account: &str,
+    pack: &Pack,
+    change: impl FnOnce(&mut Progress) -> Result<()>,
+) -> Result<Value> {
     let story = &pack.story;
     let mut db = lib
         .db
@@ -353,7 +394,7 @@ fn execute(lib: &Library, account: &str, pack: &Pack, req: Request) -> Result<Va
         p.enter(&story.scenes[0])?;
     }
     let rev = p.revision;
-    p.apply(story, req)?;
+    change(&mut p)?;
     if fresh || rev != p.revision {
         tx.execute(
             "INSERT OR REPLACE INTO progress VALUES(?,?,?,?)",

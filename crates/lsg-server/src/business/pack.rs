@@ -211,6 +211,8 @@ pub fn repair_display(name: &str, rows: &mut Value, war: &Value) -> Result<()> {
 }
 #[derive(Clone)]
 pub(super) struct Pack {
+    pub(super) dlc: Option<Arc<story_dlc::Library>>,
+    native_rows: Value,
     pub(super) history: Option<Value>,
     layer: Option<Arc<projection::Layer>>,
     db: Shared,
@@ -524,6 +526,16 @@ impl Pack {
             e.apply_admission(config.business.economy == "offline_boosted");
         }
         let story = None;
+        let dlc = story_dlc::mount(config)?;
+        let mut native_rows = match &dlc {
+            Some(lib) => serde_json::to_value(lib.overlay()?)?,
+            None => Value::Null,
+        };
+        if let Some(lib) = &dlc
+            && !lib.battle_sources().is_empty()
+        {
+            native_rows["mstStage"] = json!([]);
+        }
         let slots = Gateway::load_slots(config)?;
         let active_slot = if config.assets.micro
             && !slots.is_empty()
@@ -553,6 +565,8 @@ impl Pack {
             master_wire: None,
             streaming: false,
             pack: Some(Self {
+                dlc,
+                native_rows,
                 history,
                 layer: None,
                 db,
@@ -837,6 +851,12 @@ impl Gateway {
             .find(|s| s.identity.user_id as i64 == uid)
             .context("account")?;
         let t = &slot.tables;
+        if path == "/battle/setup"
+            && let Some(lib) = &p.dlc
+            && lib.contains(u32::try_from(number(&f, "questId")?)?)
+        {
+            return Ok(json!({"_canonical":true}));
+        }
         let quest = if path == "/battle/setup" {
             number(&f, "questId")?
         } else if t["battle"].as_array().is_some_and(|rows| rows.is_empty()) {
