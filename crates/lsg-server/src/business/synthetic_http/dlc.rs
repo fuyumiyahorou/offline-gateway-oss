@@ -1,0 +1,318 @@
+use super::*;
+use std::fs;
+use tower::ServiceExt;
+const DEMO: &str = "demo-branching-story";
+const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+fn source() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/demo-branching-story"
+    ))
+}
+async fn request(
+    app: &Router,
+    path: &str,
+    token: &str,
+    body: Value,
+    status: u16,
+) -> Result<Vec<u8>> {
+    let req = axum::http::Request::builder()
+        .uri(path)
+        .header("host", "localhost")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .method(if body.is_null() { "GET" } else { "POST" })
+        .body(if body.is_null() {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        })?;
+    let r = app.clone().oneshot(req).await?;
+    assert_eq!(r.status().as_u16(), status, "{path} {body}");
+    Ok(axum::body::to_bytes(r.into_body(), 1 << 24).await?.to_vec())
+}
+async fn act(app: &Router, token: &str, body: Value, status: u16) -> Result<Value> {
+    let data = request(
+        app,
+        &format!("/story-dlc/{DEMO}/control"),
+        token,
+        body,
+        status,
+    )
+    .await?;
+    if status != 200 {
+        return Ok(Value::Null);
+    }
+    Ok(serde_json::from_slice(&data)?)
+}
+async fn master(app: &Router) -> Result<Value> {
+    let top: Value =
+        serde_json::from_slice(&request(app, "/gamedata/top", "", Value::Null, 200).await?)?;
+    lsg_crypto_codec::msgpack_decode(&lsg_crypto_codec::decode_master(
+        top["response"][0]["success"]["master"]
+            .as_str()
+            .context("wire")?
+            .as_bytes(),
+    )?)
+}
+#[tokio::test]
+async fn mounted_story_roundtrip() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (mut c, _) = registered(root).await?;
+    fs::create_dir_all(&c.assets.root)?;
+    c.assets.overlays = vec![c.assets.root.clone()];
+    c.assets.route_map = root.join("routes.sqlite");
+    Connection::open(&c.assets.route_map)?
+        .execute_batch("CREATE TABLE files(name,overlay); CREATE TABLE aliases(name,hash);")?;
+    fs::write(&c.assets.index, "sample index")?;
+    let base = crate::router(&c)?;
+    request(&base, "/story-dlc/catalog", "", Value::Null, 404).await?;
+    let projection = master(&base).await?;
+    drop(base);
+    assert!(!c.runtime.root.join("story-dlc").exists());
+    let paths = [
+        c.runtime.saves.join("account-000000001.sqlite"),
+        c.runtime.audit.join("account-000000001.sqlite"),
+        root.join("pack/runtime_master.sqlite"),
+        c.assets.route_map.clone(),
+        c.assets.index.clone(),
+    ];
+    let snapshot = || {
+        paths
+            .iter()
+            .map(fs::read)
+            .collect::<std::io::Result<Vec<_>>>()
+    };
+    let before = snapshot()?;
+    let dir = story_dlc::compile(source(), &root.join("dlc"))?;
+    c.business.story_mounts.push(dir.clone());
+    for (id, t) in [("1", A), ("2", B)] {
+        c.business
+            .story_accounts
+            .insert(id.into(), digest(t.as_bytes()));
+    }
+    let app = crate::router(&c)?;
+    let combined: Value =
+        serde_json::from_slice(&request(&app, "/story-dlc/master", "", Value::Null, 200).await?)?;
+    for id in [51, 1800000011] {
+        assert!(
+            combined["mstQuest"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| q["id"] == id)
+        );
+    }
+    assert_eq!(
+        combined["mstQuestRelease"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["require_flags"]["trust"],
+        2
+    );
+    let catalog: Value =
+        serde_json::from_slice(&request(&app, "/story-dlc/catalog", "", Value::Null, 200).await?)?;
+    assert_eq!(
+        catalog[0]["overlay"]["mstQuest"].as_array().unwrap().len(),
+        4
+    );
+    assert_eq!(catalog[0]["overlay"]["mstWar"][0]["entry"], 1800000011);
+    request(&app, "/story-dlc", "", Value::Null, 200).await?;
+    let view = json!({"action":"view"});
+    act(&app, "", view.clone(), 401).await?;
+    let initial = act(&app, A, view.clone(), 200).await?;
+    let script: Value = serde_json::from_slice(
+        &request(
+            &app,
+            &format!("/story-dlc/{DEMO}/scripts/1800000021.json"),
+            "",
+            Value::Null,
+            200,
+        )
+        .await?,
+    )?;
+    assert_eq!(script["choices"][1], "B. Follow the bell");
+    let pick = json!({"action":"choose","index":0,"revision":0});
+    let bad = act(&app, A, pick.clone(), 200).await?;
+    assert_eq!(bad["run"]["flags"]["sail"], false);
+    assert_eq!(bad["endings"], json!(["bad"]));
+    act(&app, A, pick, 409).await?;
+    assert_eq!(act(&app, B, view.clone(), 200).await?, initial);
+    drop(app);
+    let app = crate::router(&c)?;
+    let back = act(
+        &app,
+        A,
+        json!({"action":"load","slot":"auto-pier","revision":1}),
+        200,
+    )
+    .await?;
+    assert_eq!(back["run"], initial["run"]);
+    assert_eq!(back["endings"], bad["endings"]);
+    let reef = act(
+        &app,
+        A,
+        json!({"action":"choose","index":1,"revision":2}),
+        200,
+    )
+    .await?;
+    assert_eq!(reef["run"]["flags"]["trust"], 2);
+    act(&app, A, json!({"action":"advance","revision":3}), 409).await?;
+    act(
+        &app,
+        A,
+        json!({"action":"save","slot":"reef","revision":3}),
+        200,
+    )
+    .await?;
+    let fight = act(&app, A, json!({"action":"strike","revision":4}), 200).await?;
+    assert_eq!(fight["run"]["hp"], 1);
+    let end = act(&app, A, json!({"action":"strike","revision":5}), 200).await?;
+    assert_eq!(end["run"]["scene"], "dawn");
+    assert_eq!(
+        end["run"]["completed"],
+        json!([1800000011, 1800000013, 1800000014])
+    );
+    assert_eq!(end["endings"], json!(["bad", "true"]));
+    let restore = act(
+        &app,
+        A,
+        json!({"action":"load","slot":"reef","revision":6}),
+        200,
+    )
+    .await?;
+    assert_eq!(restore["run"], reef["run"]);
+    assert_eq!(restore["endings"], end["endings"]);
+    drop(app);
+    assert!(before == snapshot()?);
+    c.business.story_mounts.clear();
+    fs::rename(&dir, root.join("removed"))?;
+    let base = crate::router(&c)?;
+    request(&base, "/story-dlc/catalog", "", Value::Null, 404).await?;
+    assert_eq!(master(&base).await?, projection);
+    assert_eq!(
+        request(&base, "/AssetStorage.txt", "", Value::Null, 200).await?,
+        b"sample index"
+    );
+    drop(base);
+    assert!(before == snapshot()?);
+    Ok(())
+}
+#[test]
+fn refuses_master_collisions_and_changed_scripts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut c = profile(root)?;
+    let demo = story_dlc::compile(source(), &root.join("dlc"))?;
+    c.business.story_mounts.push(demo.clone());
+    c.business
+        .story_accounts
+        .insert("1".into(), digest(A.as_bytes()));
+    let db = Connection::open(root.join("pack/runtime_master.sqlite"))?;
+    for (name, id) in [
+        ("mstWar", 1800000000),
+        ("mstSpot", 1800000001),
+        ("mstQuest", 1800000011),
+        ("mstScript", 1800000021),
+    ] {
+        let tx = db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO records VALUES('table',?,?)",
+            (
+                rmp_serde::to_vec(name)?,
+                rmp_serde::to_vec_named(&json!([{"id":id}]))?,
+            ),
+        )?;
+        tx.commit()?;
+        let err = story_dlc::attach(Router::new(), &c)
+            .err()
+            .context("collision accepted")?
+            .to_string();
+        assert!(err.contains(name) && err.contains(&id.to_string()), "{err}");
+        db.execute(
+            "UPDATE records SET payload=? WHERE kind='table' AND id=?",
+            (rmp_serde::to_vec(&json!([]))?, rmp_serde::to_vec(name)?),
+        )?;
+    }
+    c.business.story_mounts.push(demo.clone());
+    assert!(story_dlc::attach(Router::new(), &c).is_err());
+    c.business.story_mounts.pop();
+    fs::write(demo.join("scripts/1800000021.json"), "{}")?;
+    assert!(
+        story_dlc::attach(Router::new(), &c)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("SHA-256")
+    );
+    let path = demo.join("dlc.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    m["enabled"] = json!(false);
+    fs::write(path, serde_json::to_vec(&m)?)?;
+    let _disabled = story_dlc::attach(Router::new(), &c)?;
+    assert!(!c.runtime.root.join("story-dlc").exists());
+    Ok(())
+}
+#[tokio::test]
+async fn separate_packs_and_verified_media() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut c = profile(root)?;
+    let out = root.join("dlc");
+    let demo = story_dlc::compile(source(), &out)?;
+    let input = root.join("input");
+    fs::create_dir_all(input.join("assets"))?;
+    let mut ir: Value = serde_json::from_str(
+        &fs::read_to_string(source().join("story.json"))?
+            .replace(DEMO, "second")
+            .replace("18000000", "18100000"),
+    )?;
+    ir["scenes"][0]["background"] = json!("../escape.png");
+    fs::write(input.join("story.json"), serde_json::to_vec(&ir)?)?;
+    assert!(story_dlc::compile(&input, &out).is_err());
+    ir["scenes"][0]["background"] = json!("light.png");
+    fs::write(input.join("story.json"), serde_json::to_vec(&ir)?)?;
+    fs::write(input.join("assets/light.png"), b"fixture")?;
+    let second = story_dlc::compile(&input, &out)?;
+    c.business.story_mounts = vec![demo, second.clone()];
+    c.business
+        .story_accounts
+        .insert("1".into(), digest(A.as_bytes()));
+    let app = story_dlc::attach(Router::new(), &c)?;
+    fs::write(second.join("assets/light.png"), b"changed")?;
+    assert_eq!(
+        request(
+            &app,
+            "/story-dlc/second/assets/light.png",
+            "",
+            Value::Null,
+            200
+        )
+        .await?,
+        b"fixture"
+    );
+    act(
+        &app,
+        A,
+        json!({"action":"choose","index":0,"revision":0}),
+        200,
+    )
+    .await?;
+    let other: Value = serde_json::from_slice(
+        &request(
+            &app,
+            "/story-dlc/second/control",
+            A,
+            json!({"action":"view"}),
+            200,
+        )
+        .await?,
+    )?;
+    assert_eq!(other["endings"], json!([]));
+    assert_eq!(other["revision"], 0);
+    assert!(story_dlc::attach(Router::new(), &c).is_err());
+    Ok(())
+}

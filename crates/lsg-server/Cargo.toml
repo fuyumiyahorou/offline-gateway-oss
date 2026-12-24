@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 [dependencies]
+story-dlc = { path = "../story-dlc" }
 lsg-files = { path = "../lsg-files" }
 anyhow.workspace = true
 serde.workspace = true

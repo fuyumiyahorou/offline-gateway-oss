@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Story library</title>
+<style>
+body{background:#10252b;color:#fbefd7;margin:6vh auto;width:min(90%,48rem);font:18px/1.6 system-ui}
+h1{font:2.5rem Georgia}button,input,select{font:inherit;padding:.45em .8em;border:0;border-radius:.4em;margin:.2em;background:#20424c;color:inherit;max-width:90%}
+button{background:#ffd58c;color:#10252b;cursor:pointer}main{background-size:cover;border-radius:1em;padding:1em;margin:1em 0}
+p{background:#10252bea;padding:1em;border-radius:.6em}img{max-width:45%;max-height:40vh}footer{border-top:1px solid #638084;padding-top:1em}
+</style>
+<h1>Story library</h1>
+<form><select aria-label="Pack" id="packs"></select><input type="password" id="token" placeholder="Account token" required minlength="32"><button>Open</button></form>
+<div role="status" id="statusLine"></div><main></main><footer hidden></footer><audio loop controls hidden></audio>
+<script>
+const el=q=>document.querySelector(q), stage=el('main'), bar=el('footer'), music=el('audio')
+let base,token,revision,busy=false
+async function read(url,init){
+ const r=await fetch(url,{cache:'no-store',...init})
+ if(!r.ok) throw Error(r.status===401?'Check account token.':'Request failed. Reopen to refresh.')
+ return r.json()
+}
+function button(parent,text,action,extra=()=>({})){
+ const b=document.createElement('button')
+ b.textContent=text
+ b.onclick=()=>play(action,extra())
+ parent.append(b)
+}
+async function play(action,extra={}){
+ if(busy)return
+ busy=true
+ try{
+ const data=await read(base+'control',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,revision,...extra})})
+ const script=await read(base+data.script)
+ revision=data.revision
+ stage.replaceChildren()
+ stage.style.backgroundImage=script.background?'url('+base+'assets/'+script.background+')':'none'
+ for(const file of script.sprites){const image=new Image();image.src=base+'assets/'+file;stage.append(image)}
+ music.hidden=!script.bgm
+ if(!script.bgm){music.pause();music.removeAttribute('src')}
+ else if(music.getAttribute('src')!==base+'assets/'+script.bgm){music.src=base+'assets/'+script.bgm;music.play().catch(()=>{})}
+ for(const line of script.dialogue){const p=document.createElement('p');p.textContent=line;stage.append(p)}
+ for(const index of data.choices)button(stage,script.choices[index],'choose',()=>({index}))
+ if(script.battle)button(stage,'Strike '+script.battle.name+' ('+data.run.hp+' HP)','strike')
+ else if(!script.choices.length&&!script.ending)button(stage,'Continue','advance')
+ bar.hidden=false
+ const slot=document.createElement('input')
+ slot.placeholder='Slot name'
+ bar.replaceChildren(slot)
+ button(bar,'Save','save',()=>({slot:slot.value}))
+ for(const slot of data.slots)button(bar,'Load '+slot,'load',()=>({slot}))
+ el('#statusLine').textContent=data.run.scene+' / Endings: '+(data.endings.join(', ')||'none')
+ }catch(e){el('#statusLine').textContent=e.message;bar.hidden=true;stage.replaceChildren();music.pause()}
+ finally{busy=false}
+}
+el('form').onsubmit=e=>{e.preventDefault();if(busy)return;base='/story-dlc/'+el('#packs').value+'/';token=el('#token').value;play('view')}
+read('/story-dlc/catalog').then(list=>{for(const p of list)el('#packs').add(new Option(p.title,p.pack_id))})
+</script></html>

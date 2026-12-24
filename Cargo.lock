@@ -597,6 +597,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "sha2",
+ "story-dlc",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -1056,6 +1057,23 @@ dependencies = [
  "js-sys",
  "rsqlite-vfs",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "story-dlc"
+version = "0.1.11"
+dependencies = [
+ "anyhow",
+ "axum",
+ "bytes",
+ "lsg-config",
+ "rmp-serde",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

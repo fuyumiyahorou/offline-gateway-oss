@@ -25,6 +25,8 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Business {
+    pub story_mounts: Vec<PathBuf>,
+    pub story_accounts: std::collections::BTreeMap<String, String>,
     pub historical_events: bool,
     pub runtime_pack: Option<PathBuf>,
     pub bootstrap: Option<PathBuf>,
@@ -41,6 +43,8 @@ pub struct Business {
 impl Default for Business {
     fn default() -> Self {
         Self {
+            story_mounts: vec![],
+            story_accounts: Default::default(),
             historical_events: false,
             runtime_pack: None,
             bootstrap: None,
@@ -167,6 +171,7 @@ impl Config {
         ]
         .into_iter()
         .chain(&mut a.overlays)
+        .chain(&mut b.story_mounts)
         .chain(v.sources.iter_mut().flatten())
         .chain(
             [

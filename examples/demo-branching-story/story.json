@@ -1,0 +1,17 @@
+{
+  "pack_id":"demo-branching-story","version":"1.0","title":"The Last Beacon","war_id":1800000000,
+  "scenes":[
+    {"id":"pier","spot_id":1800000001,"quest_id":1800000011,"script_id":1800000021,
+     "dialogue":["A bell rings twice through the fog. The beacon has one spark left."],
+     "choices":[
+       {"label":"A. Light the empty pier","set_flags":{"sail":false},"goto_scene":"fog"},
+       {"label":"B. Follow the bell","set_flags":{"sail":true,"trust":2},"goto_scene":"reef"}]},
+    {"id":"fog","spot_id":1800000002,"quest_id":1800000012,"script_id":1800000022,
+     "require_flags":{"sail":false},"dialogue":["The fog turns gold. The bell falls silent."],"ending_id":"bad"},
+    {"id":"reef","spot_id":1800000003,"quest_id":1800000013,"script_id":1800000023,
+     "require_flags":{"sail":true},"dialogue":["A brass sentry blocks the channel."],
+     "battle_encounter":{"name":"Brass sentry","hp":2},"set_flags":{"clear":true},"goto_scene":"dawn"},
+    {"id":"dawn","spot_id":1800000004,"quest_id":1800000014,"script_id":1800000024,
+     "require_flags":{"clear":true,"trust":2},"dialogue":["The bell is aboard a drifting boat. Two lanterns answer our spark."],"ending_id":"true"}
+  ]
+}

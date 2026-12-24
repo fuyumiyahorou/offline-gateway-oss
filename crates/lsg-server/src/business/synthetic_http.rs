@@ -601,3 +601,5 @@ async fn collection_login_restores_release_after_restart() -> Result<()> {
     }
     Ok(())
 }
+#[path = "synthetic_http/dlc.rs"]
+mod dlc;

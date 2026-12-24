@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "pack_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "title": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+    },
+    "war_id": {
+      "type": "integer",
+      "minimum": 1800000000,
+      "maximum": 1899999999
+    },
+    "scenes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "spot_id": {
+            "type": "integer",
+            "minimum": 1800000000,
+            "maximum": 1899999999
+          },
+          "quest_id": {
+            "type": "integer",
+            "minimum": 1800000000,
+            "maximum": 1899999999
+          },
+          "script_id": {
+            "type": "integer",
+            "minimum": 1800000000,
+            "maximum": 1899999999
+          },
+          "background": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}\\.(png|jpg|webp)$"
+          },
+          "sprites": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}\\.(png|jpg|webp)$"
+            }
+          },
+          "bgm": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}\\.(mp3|ogg|wav)$"
+          },
+          "dialogue": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "goto_scene": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "set_flags": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "oneOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      }
+                    ]
+                  }
+                },
+                "require_flags": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "oneOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "label",
+                "goto_scene"
+              ]
+            },
+            "minItems": 1
+          },
+          "set_flags": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9223372036854775808,
+                  "maximum": 9223372036854775807
+                }
+              ]
+            }
+          },
+          "require_flags": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9223372036854775808,
+                  "maximum": 9223372036854775807
+                }
+              ]
+            }
+          },
+          "goto_scene": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "ending_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "battle_encounter": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "hp": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            },
+            "required": [
+              "name",
+              "hp"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "spot_id",
+          "quest_id",
+          "script_id",
+          "dialogue"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "choices"
+            ]
+          },
+          {
+            "required": [
+              "ending_id"
+            ]
+          },
+          {
+            "required": [
+              "goto_scene"
+            ]
+          }
+        ],
+        "dependentRequired": {
+          "battle_encounter": [
+            "goto_scene"
+          ]
+        }
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "pack_id",
+    "title",
+    "version",
+    "war_id",
+    "scenes"
+  ]
+}

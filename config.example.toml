@@ -51,6 +51,8 @@ errors = "state/errors"                   # Local diagnostics
 cache = "state/cache"                     # Derived projection cache
 
 [business]
+# story_mounts = ["dlc/demo-branching-story"]
+# story_accounts = { local = "<sha256 of a random bearer token>" }
 enabled = true                            # Enable signed account routes
 economy = "canonical"                     # canonical or offline_boosted
 difficulty = "normal"                     # normal or hp1
