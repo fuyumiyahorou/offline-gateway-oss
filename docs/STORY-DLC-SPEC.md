@@ -384,7 +384,7 @@ BGM_EVENT_999 or a two-digit prefix 90 through 99 followed by an
 underscore and ten ASCII identifier characters for SE. Each SE prefix
 owns one sheet. Existing paths are rejected.
 
-The builder converts the input to stereo 44100 Hz ADX, single play,
+The builder converts the input to stereo 44100 Hz ADX with loop metadata disabled
 and fills a private, fixed-capacity CPK with ACB metadata and one AWB
 stream. The local provider audio_layout() returns a bytearray with
 zeroed waveform space, the old 13-byte name, AWB start, AWB size and
@@ -396,25 +396,37 @@ the two same-stem .acb and .awb names. Shorter sheets are padded.
 Oversized streams are rejected. No encrypted input is accepted by this
 adapter. A private provider is required for packaging.
 
-The compiler emits `[bgm BGM_EVENT_998]` and
-`[cueSe SE_98 98_switchtest]` for the demo. The generic `se` command
-only addressed resident effects in this test. Switching to `cueSe`
-caused the client to access the separate SE sheet during preload and
-again at the second page. Rebuild the compiled pack and overlay after
-upgrading from the initial sound implementation.
+The compiler emits `[bgm BGM_EVENT_998 0.1]` and
+`[cueSe SE_98 98_switchtest]` for the demo. Only the latter command
+addresses the separate effect sheet. Use `@stopbgm cue=BGM_EVENT_998`
+to emit a timeline event with op `stop_bgm` and the same cue.
+The resulting `[bgmStop BGM_EVENT_998 0.1]` stops that track with
+a 0.1 s fade. The client can repeat a background track even when
+the file has no loop points. Specify the stop at the desired page.
 
-On the 2.139.3 test client the two original files matched the package
-digests on device. File access traces showed continued reads of the
-background stream and a separate effect read on page change. The
-demo uses filtered noise on the background bus and a short switch
-effect on the effect bus. Both ADX streams decoded offline.
+The supported two-entry layout has a 6464-byte ACB at 4096 and the
+streaming AWB at 12288. The packer checks the existing TOC sizes,
+trims the AWB to the AFS2 end offset, adjusts the archive totals and
+relocates the end table to a 2048-byte boundary. The stream starts
+at AWB offset 32. ADX version 4 uses zero prediction history and a
+2048-byte header. These layout changes alone did not prevent clipping.
 
-**Playback remains experimental.** The first run was muted. During an
-unmuted retest the listener heard sound but could not identify the wind.
-The instance output meter stayed at full scale for about 19.5 s, longer
-than the 12 s background sample. Page advance triggered another effect
-file read, but the mixed peak could not distinguish the 0.45 s effect.
-No client audio exception was observed. Neither faithful decoding nor
-independent effect playback, mixing or music compatibility is verified.
-Avoid high monitoring levels. Validate each bus separately at low level
-before using this layout for listening.
+**Playback gain.** The original template's AcbVolume of 1.0 caused
+severe saturation in the client path with external ADX. The provider
+may supply the absolute offset `volume` for that float, default 4631
+for the tested layout. The packer requires unity in the template and
+sets 1/128 in the overlay only. This is an empirical ceiling for this
+layout. Rebuild old packs before use. Start at low monitoring volume.
+In the 2.139.3 process loopback both tones stopped cleanly and their
+fundamentals matched. The channels differed despite dual mono input.
+This gain limit addresses overload. It does not establish transparent
+decoding or guarantee levels on other devices.
+
+Run `python -B scripts/test_story_sound.py` with FFmpeg and Pillow.
+The two diagnostic files contain identical left and right PCM16
+channels at -12 dBFS, 440 Hz for 4 s and 880 Hz for 1 s. The test
+decodes both direct and extracted streams. It checks duration within
+0.15 s, FFT within 5 Hz, peak from -15 to -9 dBFS, zero clipped
+samples and at least 25 dB signal-to-noise ratio against the input.
+These checks do not measure the native mixer. Test each bus separately
+with process loopback and inspect waveform shape as well as peak.

@@ -26,6 +26,9 @@ pub(super) enum Cue {
     Speaker {
         name: String,
     },
+    StopBgm {
+        cue: String,
+    },
     Sound {
         kind: Sound,
         cue: String,
@@ -54,6 +57,13 @@ impl Position {
         }
     }
 }
+fn valid_bgm(cue: &str) -> bool {
+    cue.len() == 13
+        && cue
+            .strip_prefix("BGM_EVENT_9")
+            .is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
+}
+
 impl Cue {
     pub fn audio(&self) -> Option<String> {
         match self {
@@ -112,15 +122,15 @@ impl Cue {
                 );
                 speaker.clone_from(name);
             }
+            Self::StopBgm { cue } => {
+                ensure!(valid_bgm(cue), "invalid stop cue");
+                lines.push(format!("[bgmStop {cue} 0.1]"));
+            }
             Self::Sound { kind, cue, .. } => {
                 ensure!(
                     key(cue)
                         && match kind {
-                            Sound::Bgm =>
-                                cue.strip_prefix("BGM_EVENT_")
-                                    .and_then(|s| s.parse::<u32>().ok())
-                                    .is_some_and(|n| (900..1000).contains(&n))
-                                    && cue.len() == 13,
+                            Sound::Bgm => valid_bgm(cue),
                             Sound::Se =>
                                 cue.len() == 13
                                     && cue.starts_with('9')
@@ -131,7 +141,7 @@ impl Cue {
                 );
                 // External effect sheets are not searched by the resident se command.
                 lines.push(match kind {
-                    Sound::Bgm => format!("[bgm {cue}]"),
+                    Sound::Bgm => format!("[bgm {cue} 0.1]"),
                     Sound::Se => format!("[cueSe SE_{} {cue}]", &cue[..2]),
                 });
             }

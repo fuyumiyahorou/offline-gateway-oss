@@ -30,6 +30,7 @@ fn timed_media_and_explicit_line_breaks() -> anyhow::Result<()> {
             {"op":"speaker","at":0,"name":"Relay"},
             {"op":"show","at":0,"id":1700000030,"position":"right","file":"eyes.png"},
             {"op":"hide","at":1,"position":"right"},
+            {"op":"stop_bgm","cue":"BGM_EVENT_998","at":1},
             {"op":"sound","kind":"se","at":1,"file":"click.wav","cue":"98_switchtest"}
         ]),
     )?;
@@ -38,6 +39,7 @@ fn timed_media_and_explicit_line_breaks() -> anyhow::Result<()> {
     assert!(avg.contains("[scene 900010]") && avg.contains("[charaFadein C 0.2 2]"));
     assert!(avg.contains("＠Relay\nOne[r]Two[k]"));
     assert!(avg.contains("[charaFadeout C 0.2]"));
+    assert!(avg.find("[bgmStop BGM_EVENT_998 0.1]").unwrap() < avg.find("[cueSe").unwrap());
     assert!(avg.find("[cueSe SE_98 98_switchtest]").unwrap() < avg.find("Three").unwrap());
     assert_eq!(fs::read(pack.join("assets/click.wav"))?, b"click.wav");
     Ok(())

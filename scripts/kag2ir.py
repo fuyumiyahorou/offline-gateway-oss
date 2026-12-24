@@ -191,6 +191,10 @@ class Importer:
             op = "bg" if a.get("layer") == "base" else "ch"
         if op == "speaker":
             return dict(op="speaker", name=a["name"])
+        if op == "stopbgm":
+            if not re.fullmatch("BGM_EVENT_9[0-9]{2}", a.get("cue", "")):
+                raise ValueError("reserved stop cue required")
+            return dict(op="stop_bgm", cue=a["cue"])
         if op in ("bgm", "se"):
             pattern = "BGM_EVENT_9[0-9]{2}" if op == "bgm" else "9[0-9]_[a-zA-Z0-9_-]{10}"
             if not re.fullmatch(pattern, a["cue"]):

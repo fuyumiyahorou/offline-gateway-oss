@@ -46,7 +46,7 @@ class AdapterTests(unittest.TestCase):
         for file in [*sample.glob("*.ks"), *sample.glob("*.json")]:
             shutil.copyfile(file, self.src/file.name)
         (self.src/"assets").mkdir()
-        for name in ["day.png","dusk.png","watch.png","smile.png","wind.wav","switch.wav"]:
+        for name in ["day.png","dusk.png","watch.png","smile.png","probe440.wav","probe880.wav"]:
             (self.src/"assets"/name).write_bytes(name.encode())
         story = self.compile()
         start, lost, channel, home = story["scenes"]
@@ -57,7 +57,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(home["ending_id"], "true")
         self.assertEqual(len(json.loads((self.output/"assets.json").read_bytes())), 6)
         self.assertEqual([e["op"] for e in start["timeline"]],
-                         ["back","show","sound","speaker","back","show","sound"])
+                         ["back","show","sound","speaker","back","show","stop_bgm","sound"])
 
     def test_conditions_and_pages(self):
         (self.src/"a.ks").write_text("""*start|Rise

@@ -2,19 +2,25 @@
 from pathlib import Path
 from math import sin
 from random import Random
-import subprocess
+import struct
+import wave
+from math import tau
 from PIL import Image, ImageDraw
+
+
+def probe(hz, seconds):
+    """Dual mono PCM16 calibration signal at -12 dBFS, no playback."""
+    amplitude = 32768 * 10 ** (-12 / 20)
+    return b"".join(struct.pack("<h", round(amplitude * sin(tau * hz * i / 44100))) * 2
+                    for i in range(seconds * 44100))
 
 
 def render(root):
     root.mkdir(exist_ok=True, parents=True)
-    # Nonmusical diagnostic effects. Different noise bands distinguish the buses.
-    for file, graph in [
-        ("wind", "anoisesrc=c=pink:d=12:r=44100:a=0.5:s=42,highpass=f=150,lowpass=f=640,afade=in:d=0.2,afade=out:st=11:d=1"),
-        ("switch", "anoisesrc=c=white:d=0.45:r=44100:a=0.5:s=52,highpass=f=3600,afade=out:st=0.04:d=0.41")
-    ]:
-        subprocess.run(["ffmpeg","-v","error","-nostdin","-n","-f","lavfi","-i",graph,
-                        str(root/(file+".wav"))],check=True)
+    for name, hz, seconds in [("probe440", 440, 4), ("probe880", 880, 1)]:
+        with wave.open(str(root / (name + ".wav")), "wb") as output:
+            output.setparams((2, 2, 44100, 0, "NONE", ""))
+            output.writeframes(probe(hz, seconds))
     for dusk in (False, True):
         image = Image.new("RGB", (1920, 1080))
         draw = ImageDraw.Draw(image)
