@@ -129,11 +129,11 @@ impl Cue {
                         },
                     "invalid reserved audio cue"
                 );
-                let cmd = match kind {
-                    Sound::Bgm => "bgm",
-                    Sound::Se => "se",
-                };
-                lines.push(format!("[{cmd} {cue}]"));
+                // External effect sheets are not searched by the resident se command.
+                lines.push(match kind {
+                    Sound::Bgm => format!("[bgm {cue}]"),
+                    Sound::Se => format!("[cueSe SE_{} {cue}]", &cue[..2]),
+                });
             }
         }
         Ok(())

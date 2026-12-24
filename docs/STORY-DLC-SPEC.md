@@ -388,10 +388,18 @@ the two same-stem .acb and .awb names. Shorter sheets are padded.
 Oversized streams are rejected. No encrypted input is accepted by this
 adapter. A private provider is required for packaging.
 
-On the 2.139.3 test client both packages were requested. Their ADX
-streams decoded offline. The demo uses filtered noise on the background
-bus and a short switch effect on the effect bus. The device media
-stream was muted. Neither audible playback nor cue selection by the
-native decoder was established. Treat these routes as experimental.
-An active device audio track or a successful download alone cannot
-establish playback. No external music compatibility is claimed.
+The compiler emits `[bgm BGM_EVENT_998]` and
+`[cueSe SE_98 98_switchtest]` for the demo. The generic `se` command
+only addressed resident effects in this test. Switching to `cueSe`
+caused the client to access the separate SE sheet during preload and
+again at the second page. Rebuild the compiled pack and overlay after
+upgrading from the initial sound implementation.
+
+On the 2.139.3 test client the two original files matched the package
+digests on device. File access traces showed continued reads of the
+background stream and a separate effect read on page change. The
+demo uses filtered noise on the background bus and a short switch
+effect on the effect bus. Both ADX streams decoded offline. The device
+media stream was muted. The trace shows file access, not decoded
+output. Treat audible playback, mixing and music compatibility as
+unverified. An active audio track alone cannot establish playback.

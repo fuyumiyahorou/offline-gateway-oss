@@ -38,7 +38,7 @@ fn timed_media_and_explicit_line_breaks() -> anyhow::Result<()> {
     assert!(avg.contains("[scene 900010]") && avg.contains("[charaFadein C 0.2 2]"));
     assert!(avg.contains("＠Relay\nOne[r]Two[k]"));
     assert!(avg.contains("[charaFadeout C 0.2]"));
-    assert!(avg.find("[se 98_switchtest]").unwrap() < avg.find("Three").unwrap());
+    assert!(avg.find("[cueSe SE_98 98_switchtest]").unwrap() < avg.find("Three").unwrap());
     assert_eq!(fs::read(pack.join("assets/click.wav"))?, b"click.wav");
     Ok(())
 }
