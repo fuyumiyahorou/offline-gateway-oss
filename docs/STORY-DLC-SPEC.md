@@ -290,8 +290,9 @@ is supported. Untrusted macros cannot load Python.
 * Use #Name or [speaker name=Relay] for a speaker. [r] inserts an
   explicit line break. [l], [p], [cm] and [er] end the current text
   page. The importer also accepts line commands starting with @.
-  Use [s] to stop reading a block. End each reachable label with
-  links, an explicit jump, or an ending hook.
+  Use [s] to stop reading a block. Without an explicit exit, execution
+  continues at the next label in the same file. A stopped or final block
+  needs choices, a jump, or an exit supplied by a hook.
 * [bg storage=assets/day.png] and [image layer=base storage=...] set
   the background. [ch storage=... pos=center] and non-base [image]
   display a complete expression. Reuse a position to switch faces.
@@ -299,8 +300,10 @@ is supported. Untrusted macros cannot load Python.
 * [link target=*next]Continue[endlink] and [select text=Continue
   target=*next] create choices. Supply storage=routes.ks to check the
   target file. Use [jump target=*end] or its optional cond attribute.
-  Keep a choice list at the end of a scene. Choices in the first scene
-  enable the native rewind quest.
+  Keep a choice list at the end of a scene. Any reachable choice
+  enables the native rewind quest. Before reaching a decision it restarts
+  the prologue. Afterwards it restores the first decision reached on
+  this run, including the completed quests and flags from the prologue.
 * [eval exp="f.count=1"] supports =, += and -= on boolean or signed
   64-bit integer literals. f., tf. and sf. are distinct names in the
   same rewindable flag map. Persistent collection uses ending_id.
@@ -329,8 +332,13 @@ selects an action. A rule can rename attributes and provide defaults.
 }
 ```
 
-Hooks use the label without the leading star. A battle label needs
-a jump after its dialogue. An ending terminates its branch.
+Hooks use the label without the leading star. A battle normally uses
+the block's jump or its next label as the victory destination. On a
+choice block the importer inserts a combat quest before the original
+dialogue and decision. An optional goto_scene beside battle_encounter
+overrides the outgoing edges, including a stop at the end of a file.
+An ending_id terminates the branch even if the source has a jump or
+choices. No source edits are needed.
 
 ```json
 {

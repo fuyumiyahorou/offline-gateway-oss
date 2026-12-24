@@ -140,6 +140,7 @@ class Importer:
         self.assets = {}
         self.images = {}
         self.blocks = {}
+        self.fallthrough = {}
         self.states = {}
         self.pending = []
         self.hooks = self.config("hooks.json")
@@ -149,6 +150,8 @@ class Importer:
             block = None
             for op, args in tokens(decode(data, opts.encoding), macros):
                 if op == "label":
+                    if block is not None:
+                        self.fallthrough[label] = args["name"]
                     label = args["name"]
                     if not label or label in self.blocks:
                         raise ValueError(f"empty or duplicate label {label}")
@@ -161,8 +164,11 @@ class Importer:
         if not self.hooks.keys() <= self.blocks.keys():
             raise ValueError("unknown hook label")
         for hook in self.hooks.values():
-            if set(hook) not in ({"battle_encounter"}, {"ending_id"}):
+            if set(hook) not in ({"battle_encounter"}, {"ending_id"},
+                                 {"battle_encounter", "goto_scene"}):
                 raise ValueError("expected one battle or ending hook")
+            if "goto_scene" in hook:
+                self.target({"target": hook["goto_scene"]})
 
     def config(self, name):
         if (self.source/name).exists():
@@ -255,6 +261,9 @@ class Importer:
             else:
                 flush()
                 events.append(dict(at=len(pages), **self.event(op, a)))
+        else:
+            if not links:
+                jump = self.fallthrough.get(label)
         flush()
         if link or (links and jump):
             raise ValueError("ambiguous exits")
@@ -293,17 +302,40 @@ class Importer:
             raise ValueError("invalid project ID, title or range")
         self.intern(o.entry, {})
         scenes = []
-        for i, (label, name, before, after, result) in enumerate(self.pending):
+        for label, name, before, after, result in self.pending:
+            i = len(scenes)
             pages, events, links, jump = result
             base = o.base + 10 + i*3
             scene = dict(id=name, spot_id=base, quest_id=base+1, script_id=base+2,
                          dialogue=pages, timeline=events, set_flags=after, require_flags=before if i else {})
             hook = self.hooks.get(label, {})
-            scene.update(hook)
             if "ending_id" in hook:
-                if links or jump:
-                    raise ValueError("ending must terminate")
-            elif links and not hook:
+                # An explicit ending replaces the outgoing edges of this block.
+                scene["ending_id"] = hook["ending_id"]
+                scenes.append(scene)
+                continue
+            if "battle_encounter" in hook:
+                if "goto_scene" in hook:
+                    jump, links = self.target({"target": hook["goto_scene"]}), []
+                if links:
+                    # Keep the decision in a separate quest after victory. Reserve
+                    # the generated name so later labels cannot shadow it.
+                    suffix = 0
+                    decision = f"decision_{i}"
+                    while decision in self.states.values():
+                        suffix += 1
+                        decision = f"decision_{i}_{suffix}"
+                    self.states[(None, i)] = decision
+                    scenes.append(dict(id=name, spot_id=base, quest_id=base+1,
+                                       script_id=base+2, dialogue=[],
+                                       require_flags=scene["require_flags"],
+                                       battle_encounter=hook["battle_encounter"],
+                                       goto_scene=decision))
+                    scene.update(id=decision, spot_id=base+3, quest_id=base+4,
+                                 script_id=base+5)
+                else:
+                    scene["battle_encounter"] = hook["battle_encounter"]
+            if links:
                 scene["choices"] = []
                 for text, dest in links:
                     target, changes = self.intern(dest, after.copy())
@@ -317,9 +349,10 @@ class Importer:
             scenes.append(scene)
         story = dict(pack_id=o.pack, title=o.title, version="1.0", war_id=o.base,
                      native=dict(script_base=o.script_base), scenes=scenes)
-        if o.script_base + len(scenes) + bool(scenes[0].get("choices")) > 2000000:
+        rewind = any(scene.get("choices") for scene in scenes)
+        if len(scenes) > 2048 or o.script_base + len(scenes) + rewind > 2000000:
             raise ValueError("script range exhausted")
-        if scenes[0].get("choices"):
+        if rewind:
             story["rewind_id"] = o.base+1
         return story
 

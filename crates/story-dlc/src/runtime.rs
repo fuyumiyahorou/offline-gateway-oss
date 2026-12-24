@@ -265,6 +265,8 @@ struct Run {
     flags: Flags,
     completed: Set<u32>,
     hp: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_branch: Option<String>,
 }
 #[derive(Default, Deserialize, Serialize)]
 struct Progress {
@@ -369,7 +371,16 @@ impl Progress {
         let (flags, target) = self.next(story, s, choice)?;
         self.run.flags = flags;
         self.run.completed.insert(s.quest_id);
-        self.enter(story.scene(&target)?)
+        let target = story.scene(&target)?;
+        if story.rewind_id.is_some()
+            && story.scenes[0].choices.is_empty()
+            && !target.choices.is_empty()
+        {
+            self.run
+                .first_branch
+                .get_or_insert_with(|| target.id.clone());
+        }
+        self.enter(target)
     }
 }
 fn execute(lib: &Library, account: &str, pack: &Pack, req: Request) -> Result<Value> {
@@ -402,6 +413,10 @@ fn transact(
         p = serde_json::from_slice(&data)?;
     } else {
         p.enter(&story.scenes[0])?;
+        if story.rewind_id.is_some() && story.scenes[0].choices.is_empty() {
+            p.slots
+                .insert(format!("auto-{}", p.run.scene), p.run.clone());
+        }
     }
     let rev = p.revision;
     change(&mut p)?;

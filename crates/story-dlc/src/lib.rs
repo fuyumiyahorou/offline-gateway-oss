@@ -278,7 +278,10 @@ impl Story {
         reserve("war", self.war_id)?;
         if let Some(id) = self.rewind_id {
             reserve("rewind", id)?;
-            ensure!(!first.choices.is_empty(), "rewind requires an entry branch");
+            ensure!(
+                self.scenes.iter().any(|s| !s.choices.is_empty()),
+                "rewind requires a branch"
+            );
         }
         let mut names = Set::new();
         let mut files = Files::new();

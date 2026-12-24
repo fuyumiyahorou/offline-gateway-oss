@@ -145,7 +145,10 @@ impl Library {
             let action = if rewind {
                 ensure!(route.is_empty(), "unexpected route");
                 Action::Load {
-                    slot: format!("auto-{}", story.scenes[0].id),
+                    slot: format!(
+                        "auto-{}",
+                        p.run.first_branch.as_ref().unwrap_or(&story.scenes[0].id)
+                    ),
                 }
             } else if !s.choices.is_empty() {
                 ensure!(route.len() == 1 && route[0] > 0, "one choice required");

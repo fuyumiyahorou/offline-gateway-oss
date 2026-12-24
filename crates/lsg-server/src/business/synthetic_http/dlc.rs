@@ -383,6 +383,44 @@ async fn signed_native_story_rewind() -> Result<()> {
 }
 
 #[test]
+fn rewind_after_combat_preserves_the_won_encounter() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut c = profile(root)?;
+    let mut ir: Value = serde_json::from_slice(&fs::read(source().join("story.json"))?)?;
+    ir["scenes"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "id":"intro","spot_id":1800000040,"quest_id":1800000041,"script_id":1800000042,
+            "dialogue":[],"battle_encounter":{"name":"Gate","hp":1,"source_quest":94061636},
+            "goto_scene":"pier","set_flags":{"opened":true}
+        }),
+    );
+    fs::write(root.join("story.json"), serde_json::to_vec(&ir)?)?;
+    c.business
+        .story_mounts
+        .push(story_dlc::compile(root, &root.join("dlc"))?);
+    c.business
+        .story_accounts
+        .insert("1".into(), digest(A.as_bytes()));
+    let lib = story_dlc::mount(&c)?.unwrap();
+    lib.scenario(1, 1800000015, "restart", Some(&[]))?;
+    lib.start_battle(1, 1800000041, "gate", || {
+        Ok(serde_json::from_str(r#"{"battle":{"id":42}}"#)?)
+    })?;
+    lib.settle_battle(1, 42, true, |_| Ok(()))?;
+    lib.scenario(1, 1800000011, "A", Some(&[1]))?;
+    lib.scenario(1, 1800000015, "rewind", Some(&[]))?;
+    lib.scenario(1, 1800000011, "B", Some(&[2]))?;
+    assert!(
+        lib.quest_rows(1, 1)?
+            .iter()
+            .any(|q| q["questId"] == 1800000041 && q["clearNum"] == 1)
+    );
+    Ok(())
+}
+
+#[test]
 fn frozen_encounter_rejects_stale_and_nonwinning_results() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();

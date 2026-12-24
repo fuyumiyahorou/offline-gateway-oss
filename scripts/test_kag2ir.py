@@ -74,6 +74,41 @@ ok[p]
         self.assertEqual(scene["dialogue"], ["up\nnow","go","on"])
         self.assertEqual(scene["set_flags"], {"f.x":3})
 
+    def test_hooks_override_flow_without_editing_source(self):
+        original = """*start
+Wake[p]
+*fork
+[link target=*stop]Go[endlink][s]
+*stop
+[eval exp="f.x=1"][jump target=*tail]
+*tail
+[s]
+"""
+        source = self.src/"story.ks"
+        source.write_text(original, "utf8")
+        battle = {"name":"Gate", "hp":1, "source_quest":94061636}
+        (self.src/"hooks.json").write_text(json.dumps({
+            "fork":{"battle_encounter":battle},
+            "stop":{"ending_id":"done"}}))
+        story = self.compile()
+        start, gate, choice, end = story["scenes"]
+        self.assertEqual(start["goto_scene"],gate["id"])
+        self.assertEqual(gate["battle_encounter"],battle)
+        self.assertEqual(gate["goto_scene"],choice["id"])
+        self.assertEqual(choice["choices"][0]["goto_scene"],end["id"])
+        self.assertEqual(end["ending_id"],"done")
+        self.assertNotIn("goto_scene",end)
+        self.assertIn("rewind_id", story)
+        self.assertEqual(source.read_text("utf8"),original)
+
+    def test_terminal_combat_hook(self):
+        (self.src/"story.ks").write_text("*start\n[s]\n*end\nDone[p]", "utf8")
+        (self.src/"hooks.json").write_text(json.dumps({
+            "start":{"battle_encounter":{"name":"Gate","hp":1,"source_quest":94061636},
+                     "goto_scene":"*end"},
+            "end":{"ending_id":"done"}}))
+        self.assertEqual(self.compile()["scenes"][0]["goto_scene"], "end")
+
     def test_untrusted_input(self):
         (self.root/"outside.png").write_bytes(b"opaque")
         for block in ['[eval exp="f.x=run()"]', '[jump target=*missing]',
