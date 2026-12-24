@@ -277,6 +277,53 @@ pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields)
     retained_servant(master, tables, true)?;
     Ok(json!({}))
 }
+// Only a confirmed sale can remove an owned card from a party. Keep
+// guest slots and support settings in their separate identity domains.
+fn detach_sale_equipment(master: &Value, tables: &mut Value, ids: &[i64]) -> Result<()> {
+    let selected: BTreeSet<_> = ids.iter().copied().collect();
+    let scope = integer(&tables["userGame"][0], "userId")?;
+    let mut gear = BTreeMap::new();
+    for row in rows(tables, "userSvt")? {
+        let id = integer(row, "id")?;
+        if selected.contains(&id) && row["userId"] == scope {
+            gear.insert(id, integer(row, "svtId")?);
+        }
+    }
+    for name in ["userDeck", "userEventDeck"] {
+        for deck in tables[name].as_array_mut().into_iter().flatten() {
+            let owned = deck.get("userId").is_none_or(|v| *v == scope);
+            for slot in rows_mut(&mut deck["deckInfo"], "svts")? {
+                if slot["isFollowerSvt"] == true
+                    || slot["npcFollowerSvtId"].as_i64().unwrap_or(0) > 0
+                {
+                    continue;
+                }
+                let Some(refs) = slot["userSvtEquipIds"].as_array() else {
+                    continue;
+                };
+                for index in 0..refs.len() {
+                    let Some(sid) = slot["userSvtEquipIds"][index]
+                        .as_i64()
+                        .and_then(|id| gear.get(&id))
+                    else {
+                        continue;
+                    };
+                    ensure!(
+                        owned && definition(master, &json!(sid))?["type"] == 6,
+                        "invalid party equipment owner or type"
+                    );
+                    if let Some(native) = slot["svtEquipIds"].get(index) {
+                        ensure!(*native == 0 || *native == *sid, "party equipment mismatch");
+                        slot["svtEquipIds"][index] = json!(0);
+                    }
+                    slot["userSvtEquipIds"][index] = json!(0);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn sell(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
     idle(tables)?;
     unique_inventory(tables)?;
@@ -292,6 +339,11 @@ pub fn sell(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Res
         unique_codes(tables)?;
     }
     ensure!(!cards.is_empty() || !codes.is_empty(), "empty sale");
+    // Validate and credit the entire batch before exposing any removals.
+    let destination = tables;
+    let mut proposal = destination.clone();
+    let tables = &mut proposal;
+    detach_sale_equipment(master, tables, &cards)?;
     let scope = &tables["userGame"][0]["userId"];
     let mut gains = [0_i64; 3];
     let mut add = |def: &Value, multiplier: i64| -> Result<()> {
@@ -388,5 +440,6 @@ pub fn sell(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Res
             present::item_credit(master, tables, *item, gains[index], at)?;
         }
     }
+    *destination = proposal;
     Ok(json!({}))
 }
