@@ -247,7 +247,11 @@ available.
 ## Plaintext KAG3 adapter and external media
 
 Run from the workspace. Use Python 3.10 or later, Pillow, FFmpeg with
-ADPCM ADX encoding, and the trusted local provider described above.
+an HCA decoder, and the trusted local provider described above.
+External audio experiments require the .NET 10 SDK and VGAudio
+2.2.1 from NuGet. Restore once before offline builds. The loopback
+checker uses NumPy. External audio failed client playback validation
+and is disabled by default. Keep the signal overlay isolated.
 The IR importer uses only the Python standard library. The Cargo integration
 test runs it via PYTHON, defaulting to py on Windows or python3 elsewhere.
 All generated files belong in a private directory. For the procedural
@@ -258,11 +262,12 @@ sample, copy the two .ks files and both JSON files from
 python examples/signal/generate.py /private/source/assets
 python scripts/kag2ir.py /private/source /private/ir --entry start --pack signal
 cargo run --offline --release -p story-dlc -- /private/ir /private/dlc
-python scripts/story_overlay.py /private/native /private/dlc/signal
+dotnet build scripts/hca -c Release
+python scripts/story_overlay.py --experimental-audio /private/native /private/dlc/signal
 python -B scripts/test_kag2ir.py
 ```
 
-Set story_mounts to ["dlc/signal"] and story_assets to "native".
+Only in a low-volume test environment, set story_mounts to ["dlc/signal"] and story_assets to "native".
 Rebuild and restart as for a banner change. Supply a fresh output directory
 for each stage. Keep the existing pack_id only for compatible upgrades.
 The server checks the complete media set, collisions against the index
@@ -384,13 +389,13 @@ BGM_EVENT_999 or a two-digit prefix 90 through 99 followed by an
 underscore and ten ASCII identifier characters for SE. Each SE prefix
 owns one sheet. Existing paths are rejected.
 
-The builder converts the input to stereo 44100 Hz ADX with loop metadata disabled
+The builder converts the input to stereo 44100 Hz HCA with loop metadata disabled
 and fills a private, fixed-capacity CPK with ACB metadata and one AWB
 stream. The local provider audio_layout() returns a bytearray with
 zeroed waveform space, the old 13-byte name, AWB start, AWB size and
 a map of absolute offsets. header and hash point to the embedded
-28-byte AFS2 header and 16-byte AWB checksum. wave and cue point to
-the supported 18-byte waveform and 27-byte cue rows. name points to
+28-byte AFS2 header and 16-byte AWB checksum. Single-row UTF tables supply column names, storage types and
+locations for AcbVolume, WaveformTable and CueTable. name points to
 the cue name. The local template must match these fields and include
 the two same-stem .acb and .awb names. Shorter sheets are padded.
 Oversized streams are rejected. No encrypted input is accepted by this
@@ -408,25 +413,34 @@ The supported two-entry layout has a 6464-byte ACB at 4096 and the
 streaming AWB at 12288. The packer checks the existing TOC sizes,
 trims the AWB to the AFS2 end offset, adjusts the archive totals and
 relocates the end table to a 2048-byte boundary. The stream starts
-at AWB offset 32. ADX version 4 uses zero prediction history and a
-2048-byte header. These layout changes alone did not prevent clipping.
+at AWB offset 32. The encoder writes unencrypted HCA 2.0 with a
+96-byte header, 128 samples of delay and no loop. Frame count times
+1024 less delay and padding must match the resampled input. Retain
+EncodeType 2, two channels and AcbVolume 1.0. Set LoopFlag to 1,
+ExtensionData to 65535, NumSamples to the exact PCM frame count and
+CueTable.Length to the corresponding duration in the native time base.
+The packer rejects unsupported layouts. It never attenuates the track.
 
-**Playback gain.** The original template's AcbVolume of 1.0 caused
-severe saturation in the client path with external ADX. The provider
-may supply the absolute offset `volume` for that float, default 4631
-for the tested layout. The packer requires unity in the template and
-sets 1/128 in the overlay only. This is an empirical ceiling for this
-layout. Rebuild old packs before use. Start at low monitoring volume.
-In the 2.139.3 process loopback both tones stopped cleanly and their
-fundamentals matched. The channels differed despite dual mono input.
-This gain limit addresses overload. It does not establish transparent
-decoding or guarantee levels on other devices.
+**Playback status.** The supported template passed independent decoding
+but the test client produced severe channel loss and noise. A control
+with standard ADX v3 produced flat-topped output. Never deploy these
+experimental packs to players. An offline pass alone cannot establish
+client compatibility. Use low monitoring volume on an isolated device.
 
-Run `python -B scripts/test_story_sound.py` with FFmpeg and Pillow.
-The two diagnostic files contain identical left and right PCM16
-channels at -12 dBFS, 440 Hz for 4 s and 880 Hz for 1 s. The test
-decodes both direct and extracted streams. It checks duration within
-0.15 s, FFT within 5 Hz, peak from -15 to -9 dBFS, zero clipped
-samples and at least 25 dB signal-to-noise ratio against the input.
-These checks do not measure the native mixer. Test each bus separately
-with process loopback and inspect waveform shape as well as peak.
+Run `python -B -m unittest discover -s scripts`. The tests check
+direct and extracted byte equality, HCA metadata, duration, spectral
+peaks, zero clipped samples and at least 35 dB overall signal-to-noise
+ratio. `story_probe.probe(TONES)` and `probe(MULTI)` produce 4 s of
+interleaved PCM16LE at 44100 Hz and -12 dBFS. Substitute these bytes
+in the two diagnostic WAVs before compiling the isolated sample.
+The first uses 440 Hz left and 880 Hz right. The second uses four
+distinct test frequencies per channel. Record each separately.
+
+Run `python scripts/check_loopback.py capture.wav --expected-peak DB --stop S`
+with a signed PCM32 stereo 48000 Hz process recording, adding `--multi`
+for the second probe. Supply an independently calibrated peak in dBFS
+at the same monitor gain and the stop time in seconds from capture
+start. Include at least 0.5 s of silence at the end. Inspect 80 windows
+of 0.05 s for channel rejection of at least 35 dB, residual SNR of at
+least 25 dB, dropouts and transients. The tone balance limit is 0.5 dB.
+The checker also rejects excessive plateaus even after monitoring gain.

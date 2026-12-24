@@ -119,17 +119,17 @@ Wake[p]
                 self.compile()
             self.assertFalse(self.output.exists())
 
-    def test_adx_payload_and_slot_limit(self):
+    def test_hca_payload_and_slot_limit(self):
         # Programmatic isolated impulse, no source recording.
         buf = BytesIO()
         with wave.open(buf, "wb") as f:
             f.setparams((1,2,44100,0,"NONE",""))
             f.writeframes(struct.pack("<h", 15000) + bytes(8818))
-        adx = story_sound.encode(buf.getvalue())
-        raw = subprocess.run(["ffmpeg","-v","error","-f","adx","-i","pipe:0","-f","s16le","pipe:1"],
-                             input=adx, capture_output=True, check=True, timeout=10).stdout
+        hca = story_sound.encode(buf.getvalue())
+        raw = subprocess.run(["ffmpeg","-v","error","-f","hca","-i","pipe:0","-f","s16le","pipe:1"],
+                             input=hca, capture_output=True, check=True, timeout=10).stdout
         self.assertTrue(any(raw))
-        self.assertEqual(int.from_bytes(adx[12:16], "big"), len(raw)//4)
+        self.assertEqual(story_sound.sample_count(hca), 4410)
         class TinySlot:
             @staticmethod
             def audio_layout():

@@ -1,30 +1,105 @@
-"""Experimental single-stream CRI adapter. No source waveform is reused."""
+"""Single-stream HCA adapter. No source waveform is reused."""
 import hashlib
 import struct
 import subprocess
 from pathlib import Path
 import tempfile
+import wave
+
+
+def sample_count(audio):
+    """Accept only our non-looping, unencrypted stereo HCA profile."""
+    if (len(audio) < 96 or audio[:16] != bytes.fromhex("4843410002000060666d74000200ac44")
+            or audio[24:28] != b"comp" or audio[40:50] != b"ciph\0\0pad\0"):
+        raise ValueError("unsupported HCA format or cipher")
+    frames, delay, padding = struct.unpack_from(">IHH", audio, 16)
+    block = int.from_bytes(audio[28:30], "big")
+    n = frames * 1024 - delay - padding
+    if (delay != 128 or padding >= 1024 or n <= 0 or block < 8
+            or len(audio) != 96 + frames * block
+            or any(audio[i:i+2] != b"\xff\xff" for i in range(96, len(audio), block))):
+        raise ValueError("invalid HCA frame boundaries")
+    return n
 
 
 def encode(data):
+    encoder = Path(__file__).with_name("hca") / "bin/Release/net10.0/Encoder.dll"
+    if not encoder.is_file():
+        raise ValueError("build the HCA encoder with dotnet build scripts/hca -c Release")
     with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp)/"stream.adx"
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist",
-                        "pipe", "-i", "pipe:0", "-ac", "2", "-ar", "44100",
-                        "-c:a", "adpcm_adx", "-f", "adx", str(out)],
+        wav = Path(tmp) / "input.wav"
+        out = Path(tmp) / "output.hca"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror",
+                        "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0",
+                        "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(wav)],
                        input=data, check=True, timeout=30)
+        subprocess.run(["dotnet", str(encoder), str(wav), str(out)], check=True, timeout=120)
         audio = out.read_bytes()
-    if audio[:2] != b"\x80\0" or audio[7] != 2:
-        raise ValueError("invalid stereo ADX")
-    # Version 4, no loop, zero initial histories, aligned payload.
-    if audio[:8] != bytes.fromhex("8000002003120402") or audio[18:20] != b"\x03\0":
-        raise ValueError("unsupported encoder header")
-    head = bytearray(2048)
-    head[:18] = audio[:18]
-    head[2:4] = (len(head) - 4).to_bytes(2, "big")
-    head[18] = 4
-    head[-6:] = b"(c)CRI"
-    return bytes(head) + audio[36:]
+        with wave.open(str(wav)) as pcm:
+            if sample_count(audio) != pcm.getnframes():
+                raise ValueError("HCA duration mismatch")
+        return audio
+
+
+def fields(buf, pos):
+    """Resolve per-row UTF columns in a single-row ACB table."""
+    size, _, rows, strings, data, _, columns, width, count = struct.unpack_from(
+        ">IHHIIIHHI", buf, pos+4)
+    base = pos + 8
+    if (buf[pos:pos+4] != b"@UTF" or count != 1
+            or not 24 + columns*5 <= rows <= rows+width <= strings <= data <= size
+            or base + size > 4096 + 6464):
+        raise ValueError("unsupported UTF table")
+    result = {}
+    offset = base + rows
+    for i in range(columns):
+        kind, key = struct.unpack_from(">BI", buf, pos+32+i*5)
+        start = base + strings + key
+        end = buf.find(b"\0", start, base+data)
+        if not 0x50 <= kind <= 0x5b or end < start:
+            raise ValueError("unsupported UTF column")
+        name = buf[start:end].decode("ascii")
+        if name in result:
+            raise ValueError("duplicate UTF column")
+        result[name] = (offset, kind)
+        offset += (1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 4, 8)[kind & 15]
+    if offset != base + rows + width:
+        raise ValueError("invalid UTF row width")
+    return result
+
+
+def update_acb(buf, samples):
+    root = fields(buf, 4096)
+
+    def column(table, name, kind):
+        pos, actual = table.get(name, (None, None))
+        if actual != kind:
+            raise ValueError(f"unexpected UTF field {name}")
+        return pos
+
+    def child(name):
+        delta, size = struct.unpack_from(">II", buf, column(root, name, 0x5b))
+        pos = 4104 + struct.unpack_from(">I", buf, 4112)[0] + delta
+        if size < 32 or pos + size > 4096 + 6464 or struct.unpack_from(">I", buf, pos+4)[0]+8 > size:
+            raise ValueError(f"invalid ACB child {name}")
+        return fields(buf, pos)
+
+    volume = column(root, "AcbVolume", 0x58)
+    if struct.unpack_from(">f", buf, volume)[0] != 1.0:
+        raise ValueError("expected unity AcbVolume")
+    wave = child("WaveformTable")
+    for name, expected in (("EncodeType", 2), ("Streaming", 1), ("NumChannels", 2)):
+        if buf[column(wave, name, 0x50)] != expected:
+            raise ValueError(f"unexpected {name}")
+    for name, expected in (("SamplingRate", 44100), ("StreamAwbId", 0),
+                           ("StreamAwbPortNo", 0), ("MemoryAwbId", 65535)):
+        if struct.unpack_from(">H", buf, column(wave, name, 0x52))[0] != expected:
+            raise ValueError(f"unexpected {name}")
+    buf[column(wave, "LoopFlag", 0x50)] = 1
+    struct.pack_into(">H", buf, column(wave, "ExtensionData", 0x52), 65535)
+    struct.pack_into(">I", buf, column(wave, "NumSamples", 0x54), samples)
+    struct.pack_into(">I", buf, column(child("CueTable"), "Length", 0x54),
+                     samples * 1000 // 44100)
 
 
 def compact(buf, start, size, used):
@@ -59,7 +134,7 @@ def pack(codec, cue, sheet, data):
     if any(buf[start+32:end]) or buf[start:start+4] != b"AFS2":
         raise ValueError("expected blank single-stream template")
     audio = encode(data)
-    count = int.from_bytes(audio[12:16], "big")
+    count = sample_count(audio)
     if not count or len(audio) > size-32:
         raise ValueError("audio exceeds slot or is empty")
     buf[start+32:start+32+len(audio)] = audio
@@ -74,24 +149,7 @@ def pack(codec, cue, sheet, data):
     buf[pos:pos+28] = header
     pos = tables["hash"]
     buf[pos:pos+16] = hashlib.md5(buf[start:end], usedforsecurity=False).digest()
-    # The native sheet was mixed for a different codec. Its unity gain
-    # saturated client output for both short and sector-sized ADX headers.
-    # Limit mixer input before playback, independently of device volume.
-    volume = tables.get("volume", 4631)
-    if not (4096 <= volume <= start - 4 and
-            buf[volume:volume+4] == struct.pack(">f", 1.0)):
-        raise ValueError("unsupported ACB volume field")
-    struct.pack_into(">f", buf, volume, 1 / 128)
-    row = tables["wave"]
-    if (buf[row:row+5] != bytes.fromhex("ffff020102")
-            or buf[row+6:row+8] != bytes.fromhex("ac44")):
-        raise ValueError("unsupported waveform table")
-    buf[row+2] = 0  # ADX
-    buf[row+5] = 1  # no loop
-    buf[row+8:row+12] = count.to_bytes(4, "big")
-    buf[row+12:row+14] = b"\xff\xff"
-    row = tables["cue"]
-    buf[row+21:row+25] = (count*1000//44100).to_bytes(4, "big")
+    update_acb(buf, count)
     new = sheet.encode("ascii")
     if len(cue) != len(old) or len(new) > len(old):
         raise ValueError("incompatible cue length")

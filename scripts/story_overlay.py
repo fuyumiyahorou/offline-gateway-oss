@@ -109,7 +109,7 @@ def scripts(codec, base, additions):
     return output
 
 
-def build(codec, output, packs, banners):
+def build(codec, output, packs, banners, *, experimental_audio=False):
     from PIL import Image
     tiles, additions, pins = {}, {}, {}
     images, routes, sounds = {}, {}, {}
@@ -165,6 +165,8 @@ def build(codec, output, packs, banners):
                 require(sid not in additions, "duplicate script")
                 additions[sid] = local(name)
     require(additions and tiles and banners.keys() <= pins.keys(), "check pack selection")
+    require(not sounds or experimental_audio,
+            "external audio failed playback validation, use --experimental-audio only for isolated tests")
     base = codec.bundles()
     result = scripts(codec, base, additions)
     banner = "Banner/DownloadBanner"
@@ -198,6 +200,9 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("packs", nargs="+", type=Path)
     parser.add_argument("--banner", nargs=2, action="append", default=[], metavar=("PACK","PNG"))
+    parser.add_argument("--experimental-audio", action="store_true",
+                        help="allow unverified external HCA in an isolated diagnostic overlay")
     args = parser.parse_args()
     import story_resource_provider
-    build(story_resource_provider, args.output, args.packs, dict(args.banner))
+    build(story_resource_provider, args.output, args.packs, dict(args.banner),
+          experimental_audio=args.experimental_audio)
