@@ -26,6 +26,18 @@ pub(super) enum Cue {
     Speaker {
         name: String,
     },
+    NativeBgm {
+        cue: String,
+    },
+    NativeSe {
+        cue: String,
+    },
+    StopNativeBgm {
+        cue: String,
+    },
+    StopNativeSe {
+        cue: String,
+    },
     StopBgm {
         cue: String,
     },
@@ -62,6 +74,13 @@ fn valid_bgm(cue: &str) -> bool {
         && cue
             .strip_prefix("BGM_EVENT_9")
             .is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+// Resident cues never allocate an overlay slot. Only se has no fade argument.
+fn resident(command: &str, cue: &str) -> Result<String> {
+    ensure!(key(cue), "invalid native audio cue");
+    let fade = if command == "se" { "" } else { " 0.1" };
+    Ok(format!("[{command} {cue}{fade}]"))
 }
 
 impl Cue {
@@ -122,6 +141,10 @@ impl Cue {
                 );
                 speaker.clone_from(name);
             }
+            Self::NativeBgm { cue } => lines.push(resident("bgm", cue)?),
+            Self::NativeSe { cue } => lines.push(resident("se", cue)?),
+            Self::StopNativeBgm { cue } => lines.push(resident("bgmStop", cue)?),
+            Self::StopNativeSe { cue } => lines.push(resident("seStop", cue)?),
             Self::StopBgm { cue } => {
                 ensure!(valid_bgm(cue), "invalid stop cue");
                 lines.push(format!("[bgmStop {cue} 0.1]"));

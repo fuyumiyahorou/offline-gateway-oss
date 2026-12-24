@@ -59,6 +59,36 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([e["op"] for e in start["timeline"]],
                          ["back","show","sound","speaker","back","show","stop_bgm","sound"])
 
+    def test_native_audio(self):
+        sample = Path(__file__).resolve().parents[1]/"examples/signal/macro-map.json"
+        shutil.copyfile(sample, self.src/sample.name)
+        (self.src/"a.ks").write_text("""*start
+@music id=Track_A
+@effect id=Pulse
+One[p]
+[effectoff id=Pulse][musicoff id=Track_A][native_bgm cue=Track_B]
+Two[p]
+@stop_native_bgm cue=Track_B
+""", "utf8")
+        (self.src/"hooks.json").write_text('{"start":{"ending_id":"done"}}')
+        scene = self.compile()["scenes"][0]
+        self.assertEqual(scene["timeline"], [
+            dict(at=0, op="native_bgm", cue="Track_A"),
+            dict(at=0, op="native_se", cue="Pulse"),
+            dict(at=1, op="stop_native_se", cue="Pulse"),
+            dict(at=1, op="stop_native_bgm", cue="Track_A"),
+            dict(at=1, op="native_bgm", cue="Track_B"),
+            dict(at=2, op="stop_native_bgm", cue="Track_B"),
+        ])
+        self.assertEqual(json.loads((self.output/"assets.json").read_bytes()), {})
+
+    def test_native_audio_rejects_files_and_injection(self):
+        for op in ("native_bgm", "native_se", "stop_native_bgm", "stop_native_se"):
+            for args in ({}, {"cue": "a"*65}, {"cue": "cue]"}, {"cue": "a.wav"},
+                         {"cue": "a", "storage": "a.wav"}, {"cue": "a b"}):
+                with self.subTest(op=op, args=args), self.assertRaises(ValueError):
+                    kag2ir.Importer.event(None, op, args)
+
     def test_conditions_and_pages(self):
         (self.src/"a.ks").write_text("""*start|Rise
 #Guide

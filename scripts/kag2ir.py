@@ -191,6 +191,11 @@ class Importer:
             op = "bg" if a.get("layer") == "base" else "ch"
         if op == "speaker":
             return dict(op="speaker", name=a["name"])
+        if op in ("native_bgm", "native_se", "stop_native_bgm", "stop_native_se"):
+            if set(a) != {"cue"} or not isinstance(a["cue"], str) or not re.fullmatch(
+                    r"[A-Za-z0-9_-]{1,64}", a["cue"]):
+                raise ValueError("expected a single native cue identifier")
+            return dict(op=op, cue=a["cue"])
         if op == "stopbgm":
             if not re.fullmatch("BGM_EVENT_9[0-9]{2}", a.get("cue", "")):
                 raise ValueError("reserved stop cue required")

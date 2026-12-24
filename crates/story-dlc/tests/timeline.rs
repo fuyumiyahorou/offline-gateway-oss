@@ -50,6 +50,11 @@ fn unsafe_timeline_is_rejected() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     for events in [
+        json!([{"op":"native_bgm","at":0,"cue":"track]"}]),
+        json!([{"op":"native_se","at":0,"cue":"fx","file":"click.wav"}]),
+        json!([{"op":"stop_native_bgm","at":0,"cue":""}]),
+        json!([{"op":"stop_native_se","at":0,"cue":"../fx"}]),
+        json!([{"op":"native_bgm","at":0,"cue":"a".repeat(65)}]),
         json!([{"op":"back","at":0,"id":10000,"file":"sky.jpg"}]),
         json!([{"op":"speaker","at":1,"name":"[end]"}]),
         json!([{"op":"hide","at":3,"position":"left"}]),
@@ -73,13 +78,16 @@ fn kag_branch_hooks_compile_to_native_routes() -> anyhow::Result<()> {
     fs::create_dir(&source)?;
     fs::write(
         source.join("first.ks"),
-        "*start|Landing\n#Guide\nOne[r]Two[p]\n@pick target=*route text=Go\n[s]",
+        "*start|Landing\n#Guide\n@music id=Track_A\n@effect id=Pulse\nOne[r]Two[p]\n@effectoff id=Pulse\n@musicoff id=Track_A\n@music id=Track_B\n@pick target=*route text=Go\n[s]",
     )?;
     fs::write(
         source.join("more.ks"),
         "*route\n[eval exp=\"f.x=2\"][if exp=\"f.x>=2\"][jump target=*clear][else][jump target=*other][endif]\n*clear\nDay[p]\n*other\nNight[p]",
     )?;
-    fs::write(source.join("macro-map.json"), r#"{"pick":"select"}"#)?;
+    let mut macros: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/signal/macro-map.json"))?;
+    macros["pick"] = json!("select");
+    fs::write(source.join("macro-map.json"), serde_json::to_vec(&macros)?)?;
     fs::write(
         source.join("hooks.json"),
         r#"{"clear":{"ending_id":"day"},"other":{"ending_id":"night"}}"#,
@@ -105,6 +113,23 @@ fn kag_branch_hooks_compile_to_native_routes() -> anyhow::Result<()> {
     assert_eq!(choice["goto_scene"], "clear");
     assert_eq!(story["scenes"][1]["ending_id"], "day");
     let text = fs::read_to_string(pack.join("avg/0190020010.txt"))?;
+    let mut remaining = text.as_str();
+    for step in [
+        "[bgm Track_A 0.1]",
+        "[se Pulse]",
+        "One[r]Two[k]",
+        "[seStop Pulse 0.1]",
+        "[bgmStop Track_A 0.1]",
+        "[bgm Track_B 0.1]",
+        "？1,1：Go",
+    ] {
+        remaining = remaining.split_once(step).expect("ordered resident cues").1;
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(pack.join("dlc.json"))?)?;
+    assert!(!manifest["sha256"].as_object().unwrap().keys().any(
+        |path| (path.starts_with("assets/") && path != "assets/beacon.png")
+            || path.starts_with("Audio/")
+    ));
     assert!(text.contains("One[r]Two[k]") && text.contains("？1,1：Go"));
     Ok(())
 }

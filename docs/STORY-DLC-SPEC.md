@@ -357,7 +357,7 @@ choices. No source edits are needed.
 The optional scene timeline contains ordered events. at is a zero-based
 dialogue index. Events run before that text, with the final index equal
 to the number of dialogue entries available for a closing event.
-Use the schema for back, show, hide, speaker and sound. Files are flat
+Use the schema for images, speakers and audio commands. Files are flat
 asset names. The legacy web fields retain their previous meanings.
 
 * Back/back900000 through Back/back999999 use JPEG or PNG fitted to
@@ -378,7 +378,53 @@ asset names. The legacy web fields retain their previous meanings.
   Only the new planes are written to the new resource stream. The
   builder reopens the bundle before publishing it.
 
-### Experimental audio boundary
+### Stable native BGM and SE references
+
+Use installed cue identifiers in a native scene timeline. The compiler
+writes AVG commands only. No audio file, new resource route, audio
+encoder or experimental switch is required. The identifiers below are
+placeholders. Replace them with names present in the selected local
+runtime. Identifiers are case sensitive and accept 1 to 64 ASCII
+letters, digits, underscores or hyphens. The compiler checks syntax.
+It cannot verify which cues a particular installation provides.
+
+| Story IR op | KAG3 example | Compiled command |
+| --- | --- | --- |
+| native_bgm | `@native_bgm cue=Track_A` | `[bgm Track_A 0.1]` |
+| native_se | `@native_se cue=Pulse` | `[se Pulse]` |
+| stop_native_bgm | `@stop_native_bgm cue=Track_A` | `[bgmStop Track_A 0.1]` |
+| stop_native_se | `@stop_native_se cue=Pulse` | `[seStop Pulse 0.1]` |
+
+For example, use this timeline with two dialogue entries. Events sharing
+an index run in list order. Stop the outgoing cue before starting its
+replacement. A final stop at index 2 follows the last dialogue entry.
+
+```json
+[
+  {"at":0,"op":"native_bgm","cue":"Track_A"},
+  {"at":0,"op":"native_se","cue":"Pulse"},
+  {"at":1,"op":"stop_native_se","cue":"Pulse"},
+  {"at":1,"op":"stop_native_bgm","cue":"Track_A"},
+  {"at":1,"op":"native_bgm","cue":"Track_B"},
+  {"at":2,"op":"stop_native_bgm","cue":"Track_B"}
+]
+```
+
+The [sample macro map](../examples/signal/macro-map.json) accepts
+`@music id=Track_A`, `@effect id=Pulse`, `@effectoff id=Pulse` and
+`@musicoff id=Track_A`. These four aliases rename id to cue.
+Omit storage and file. For a native-only build replace all sample
+external sound tags with resident cue tags and omit
+`--experimental-audio` from the overlay command. Existing scene-entry
+`avg.bgm` and `avg.se` references still work. The separate scene-level
+`bgm` field names a web asset.
+
+### Experimental external audio (disabled by default)
+
+A known issue affects decoding. External audio is distorted in the CRI AtomEx playback
+path. Investigation continues separately. The exact failing stage has
+not been identified. The overlay builder requires explicit opt-in for
+external sound events. Use only isolated diagnostics for this path.
 
 The native client uses cue names and CRI packages. A raw WAV, OGG or
 MP3 file under assets is input to the converter. It cannot be passed

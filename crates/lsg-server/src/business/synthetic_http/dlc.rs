@@ -545,6 +545,17 @@ async fn check_native_routes(media: bool) -> Result<()> {
             bundles[name] = json!(digest(data.as_bytes()));
             routes.push((alias.to_owned(), hash, data.to_owned()));
         }
+    } else {
+        let mut ir: Value = serde_json::from_slice(&fs::read(input.join("story.json"))?)?;
+        input = root.join("resident");
+        fs::create_dir(&input)?;
+        ir["scenes"][0]["timeline"] = json!([
+            {"op":"native_bgm","cue":"Track_A","at":0},
+            {"op":"native_se","cue":"Pulse","at":0},
+            {"op":"stop_native_se","cue":"Pulse","at":1},
+            {"op":"stop_native_bgm","cue":"Track_A","at":1}
+        ]);
+        fs::write(input.join("story.json"), serde_json::to_vec(&ir)?)?;
     }
     let dir = story_dlc::compile(&input, &root.join("dlc"))?;
     let text = fs::read_to_string(dir.join("avg/0190010010.txt"))?;
@@ -556,6 +567,11 @@ async fn check_native_routes(media: bool) -> Result<()> {
     );
     c.business.story_mounts.push(dir.clone());
     let lib = story_dlc::mount(&c)?.unwrap();
+    if !media {
+        assert!(lib.native_media()?.is_empty());
+        assert!(text.contains("[bgm Track_A 0.1]") && text.contains("[se Pulse]"));
+        assert!(text.contains("[seStop Pulse 0.1]") && text.contains("[bgmStop Track_A 0.1]"));
+    }
     let packs = lib.native_packs();
     let visible = || -> Result<Vec<i64>> {
         Ok(lib

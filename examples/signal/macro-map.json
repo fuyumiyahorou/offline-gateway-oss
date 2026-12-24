@@ -2,5 +2,9 @@
   "sky": {"op":"bg","args":{"src":"storage"}},
   "fg": {"op":"ch","args":{"src":"storage"}},
   "cg": "bg",
+  "music": {"op":"native_bgm","args":{"id":"cue"}},
+  "effect": {"op":"native_se","args":{"id":"cue"}},
+  "musicoff": {"op":"stop_native_bgm","args":{"id":"cue"}},
+  "effectoff": {"op":"stop_native_se","args":{"id":"cue"}},
   "sel": "select"
 }
