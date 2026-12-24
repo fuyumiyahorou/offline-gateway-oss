@@ -202,6 +202,51 @@ fn sell(m: &Value, t: &mut Value, id: i64) -> Result<Value> {
         AT,
     )
 }
+#[test]
+fn bulk_sale_uses_inventory_bounds_and_preserves_protections() -> Result<()> {
+    let m = master();
+    let mut t = acquire(&m)?;
+    let card = |id| json!({"userId":1,"id":id,"svtId":1,"status":0,"treasureDeviceLv1":1});
+    t["userSvt"] = Value::Array((1..=756).map(card).collect());
+    t["userCommandCode"] = Value::Array(
+        (1..=100)
+            .map(|id| json!({"userId":1,"id":id,"commandCodeId":1}))
+            .collect(),
+    );
+    let batch = |n| Value::Array((1..=n).map(|id| json!({"id":id,"num":1})).collect());
+    let submit = |t: &mut Value, cards: Value, codes: Value| {
+        inventory::sell(
+            &m,
+            t,
+            &fields(json!({"sellData":cards,"sellCommandCode":codes})),
+            AT,
+        )
+    };
+    for n in [99, 100, 755] {
+        let mut copy = t.clone();
+        submit(&mut copy, batch(n), json!([]))?;
+        assert_eq!(rows(&copy, "userSvt")?.len(), 756 - n);
+        assert_eq!(copy["userGame"][0]["qp"], 1000 + n);
+        assert_eq!(rows(&copy, "userCommandCode")?.len(), 100);
+    }
+    let mut duplicate = batch(755);
+    duplicate[754]["id"] = json!(1);
+    let before = t.clone();
+    assert!(submit(&mut t, duplicate, json!([])).is_err());
+    assert!(submit(&mut t, batch(757), json!([])).is_err());
+    assert!(submit(&mut t, json!([]), batch(101)).is_err());
+    assert_eq!(t, before);
+    t["userSvt"][754]["status"] = json!(1);
+    let locked = t.clone();
+    assert!(submit(&mut t, batch(755), batch(100)).is_err());
+    assert_eq!(t, locked);
+    submit(&mut t, json!([]), batch(100))?;
+    assert!(rows(&t, "userCommandCode")?.is_empty());
+    assert_eq!(t["userSvt"], locked["userSvt"]);
+    assert_eq!(t["userGame"][0]["qp"], 1100);
+    Ok(())
+}
+
 fn move_card(m: &Value, t: &mut Value, id: i64, out: bool) -> Result<Value> {
     inventory::transfer(
         m,
@@ -264,6 +309,42 @@ fn has(t: &Value, id: i64) -> bool {
 }
 
 #[test]
+fn sale_detaches_only_selected_party_equipment_after_validation() -> Result<()> {
+    let m = master();
+    let mut t = fixture(&m, &acquire(&m)?, 0)?;
+    let first = &mut t["userDeck"][0]["deckInfo"]["svts"][0];
+    first["svtEquipIds"] = json!([6]);
+    t["userDeck"][0]["deckInfo"]["svts"][1]["userSvtEquipIds"] = json!([26]);
+    let before = t.clone();
+    for blocked in [21, 29, 30, 43] {
+        let req = fields(
+            json!({"sellData":[{"id":26,"num":1},{"id":blocked,"num":1}],"sellCommandCode":[]}),
+        );
+        assert!(inventory::sell(&m, &mut t, &req, AT).is_err());
+        assert_eq!(t, before);
+    }
+    sell(&m, &mut t, 26)?;
+    let slots = &t["userDeck"][0]["deckInfo"]["svts"];
+    assert_eq!(slots[0]["userSvtEquipIds"], json!([0]));
+    assert_eq!(slots[0]["svtEquipIds"], json!([0]));
+    assert_eq!(slots[0]["userSvtId"], 21);
+    assert_eq!(slots[1]["userSvtEquipIds"], json!([26]));
+    assert_eq!(t["userEventDeck"], before["userEventDeck"]);
+    assert!(!has(&t, 26));
+    assert!(has(&t, 6));
+    sell(&m, &mut t, 27)?;
+    assert_eq!(
+        t["userEventDeck"][0]["deckInfo"]["svts"][0]["userSvtEquipIds"],
+        json!([0])
+    );
+    assert_eq!(
+        t["userEventDeck"][0]["deckInfo"]["waveSvts"],
+        before["userEventDeck"][0]["deckInfo"]["waveSvts"]
+    );
+    Ok(())
+}
+
+#[test]
 fn every_small_number_can_be_free_assigned_or_locked() -> Result<()> {
     let m = master();
     let source = acquire(&m)?;
@@ -284,8 +365,9 @@ fn every_small_number_can_be_free_assigned_or_locked() -> Result<()> {
             );
             let mut sold = t.clone();
             let sale = sell(&m, &mut sold, id);
-            assert_eq!(sale.is_err(), blocked, "sale {index} {id}: {sale:?}");
-            assert_eq!(has(&sold, id), blocked);
+            let sale_blocked = blocked && !matches!(index, 25..=27);
+            assert_eq!(sale.is_err(), sale_blocked, "sale {index} {id}: {sale:?}");
+            assert_eq!(has(&sold, id), sale_blocked);
             let mut moved = t.clone();
             let transfer = move_card(&m, &mut moved, id, false);
             assert_eq!(

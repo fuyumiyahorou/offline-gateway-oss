@@ -155,6 +155,8 @@ fn retained_servant(master: &Value, tables: &Value, storage: bool) -> Result<()>
     ensure!(found, "at least one owned servant must remain");
     Ok(())
 }
+const MAX_INVENTORY_SELECTION: usize = 16_384;
+
 fn selection(fields: &Fields, name: &str, maximum: usize, packets: bool) -> Result<Vec<i64>> {
     let values = array_field(fields, name)?;
     ensure!(values.len() <= maximum, "inventory selection exceeds bound");
@@ -181,7 +183,7 @@ fn selection(fields: &Fields, name: &str, maximum: usize, packets: bool) -> Resu
 pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields) -> Result<Value> {
     idle(tables)?;
     unique_inventory(tables)?;
-    let ids = selection(fields, "userSvtIds", 16384, false)?;
+    let ids = selection(fields, "userSvtIds", MAX_INVENTORY_SELECTION, false)?;
     ensure!(!ids.is_empty(), "empty storage selection");
     let takeout = path == "/storage/takeout";
     let (source, target) = if takeout {
@@ -275,15 +277,73 @@ pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields)
     retained_servant(master, tables, true)?;
     Ok(json!({}))
 }
+// Only a confirmed sale can remove an owned card from a party. Keep
+// guest slots and support settings in their separate identity domains.
+fn detach_sale_equipment(master: &Value, tables: &mut Value, ids: &[i64]) -> Result<()> {
+    let selected: BTreeSet<_> = ids.iter().copied().collect();
+    let scope = integer(&tables["userGame"][0], "userId")?;
+    let mut gear = BTreeMap::new();
+    for row in rows(tables, "userSvt")? {
+        let id = integer(row, "id")?;
+        if selected.contains(&id) && row["userId"] == scope {
+            gear.insert(id, integer(row, "svtId")?);
+        }
+    }
+    for name in ["userDeck", "userEventDeck"] {
+        for deck in tables[name].as_array_mut().into_iter().flatten() {
+            let owned = deck.get("userId").is_none_or(|v| *v == scope);
+            for slot in rows_mut(&mut deck["deckInfo"], "svts")? {
+                if slot["isFollowerSvt"] == true
+                    || slot["npcFollowerSvtId"].as_i64().unwrap_or(0) > 0
+                {
+                    continue;
+                }
+                let Some(refs) = slot["userSvtEquipIds"].as_array() else {
+                    continue;
+                };
+                for index in 0..refs.len() {
+                    let Some(sid) = slot["userSvtEquipIds"][index]
+                        .as_i64()
+                        .and_then(|id| gear.get(&id))
+                    else {
+                        continue;
+                    };
+                    ensure!(
+                        owned && definition(master, &json!(sid))?["type"] == 6,
+                        "invalid party equipment owner or type"
+                    );
+                    if let Some(native) = slot["svtEquipIds"].get(index) {
+                        ensure!(*native == 0 || *native == *sid, "party equipment mismatch");
+                        slot["svtEquipIds"][index] = json!(0);
+                    }
+                    slot["userSvtEquipIds"][index] = json!(0);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn sell(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
     idle(tables)?;
     unique_inventory(tables)?;
-    let cards = selection(fields, "sellData", 99, true)?;
-    let codes = selection(fields, "sellCommandCode", 99, true)?;
+    // Bulk selection can include the entire inventory. Each packet must
+    // still refer to a distinct instance in its own inventory namespace.
+    let sale = |field, table| {
+        let available = rows(tables, table)?.len();
+        selection(fields, field, available.min(MAX_INVENTORY_SELECTION), true)
+    };
+    let cards = sale("sellData", "userSvt")?;
+    let codes = sale("sellCommandCode", "userCommandCode")?;
     if !codes.is_empty() {
         unique_codes(tables)?;
     }
     ensure!(!cards.is_empty() || !codes.is_empty(), "empty sale");
+    // Validate and credit the entire batch before exposing any removals.
+    let destination = tables;
+    let mut proposal = destination.clone();
+    let tables = &mut proposal;
+    detach_sale_equipment(master, tables, &cards)?;
     let scope = &tables["userGame"][0]["userId"];
     let mut gains = [0_i64; 3];
     let mut add = |def: &Value, multiplier: i64| -> Result<()> {
@@ -380,5 +440,6 @@ pub fn sell(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Res
             present::item_credit(master, tables, *item, gains[index], at)?;
         }
     }
+    *destination = proposal;
     Ok(json!({}))
 }
