@@ -407,7 +407,14 @@ On the 2.139.3 test client the two original files matched the package
 digests on device. File access traces showed continued reads of the
 background stream and a separate effect read on page change. The
 demo uses filtered noise on the background bus and a short switch
-effect on the effect bus. Both ADX streams decoded offline. The device
-media stream was muted. The trace shows file access, not decoded
-output. Treat audible playback, mixing and music compatibility as
-unverified. An active audio track alone cannot establish playback.
+effect on the effect bus. Both ADX streams decoded offline.
+
+**Playback remains experimental.** The first run was muted. During an
+unmuted retest the listener heard sound but could not identify the wind.
+The instance output meter stayed at full scale for about 19.5 s, longer
+than the 12 s background sample. Page advance triggered another effect
+file read, but the mixed peak could not distinguish the 0.45 s effect.
+No client audio exception was observed. Neither faithful decoding nor
+independent effect playback, mixing or music compatibility is verified.
+Avoid high monitoring levels. Validate each bus separately at low level
+before using this layout for listening.
