@@ -128,6 +128,15 @@ pub fn mount(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
             }
         }
         files.remove("story.json");
+        if let Some(native) = &story.native {
+            for offset in 0..story.scenes.len() + usize::from(story.rewind_id.is_some()) {
+                let id = native.script_base + offset as u32;
+                ensure!(
+                    ids.insert(id, m.pack_id.clone()).is_none(),
+                    "duplicate native script coordinate {id}"
+                );
+            }
+        }
         for id in std::iter::once(story.war_id).chain(story.rewind_id).chain(
             story
                 .scenes
@@ -343,6 +352,7 @@ impl Progress {
                 return Ok(());
             }
             Action::Strike => {
+                ensure!(story.native.is_none(), "native battle result required");
                 ensure!(self.run.hp > 0, "no battle");
                 self.run.hp -= 1;
                 if self.run.hp > 0 {

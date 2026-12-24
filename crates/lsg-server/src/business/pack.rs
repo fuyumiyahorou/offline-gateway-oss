@@ -212,6 +212,7 @@ pub fn repair_display(name: &str, rows: &mut Value, war: &Value) -> Result<()> {
 #[derive(Clone)]
 pub(super) struct Pack {
     pub(super) dlc: Option<Arc<story_dlc::Library>>,
+    pub(crate) assets: Option<Arc<crate::dlc_assets::Assets>>,
     native_rows: Value,
     pub(super) history: Option<Value>,
     layer: Option<Arc<projection::Layer>>,
@@ -565,6 +566,11 @@ impl Pack {
             master_wire: None,
             streaming: false,
             pack: Some(Self {
+                assets: dlc
+                    .as_ref()
+                    .map(|lib| crate::dlc_assets::Assets::load(config, lib))
+                    .transpose()?
+                    .flatten(),
                 dlc,
                 native_rows,
                 history,

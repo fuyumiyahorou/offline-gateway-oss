@@ -426,3 +426,136 @@ fn frozen_encounter_rejects_stale_and_nonwinning_results() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn native_bundle_routes_index_and_unplug() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (mut c, _) = registered(root).await?;
+    fs::create_dir_all(&c.assets.root)?;
+    c.assets.overlays = vec![c.assets.root.clone()];
+    c.assets.route_map = root.join("routes.sqlite");
+    let db = Connection::open(&c.assets.route_map)?;
+    db.execute_batch("CREATE TABLE files(name,overlay); CREATE TABLE aliases(name,hash);")?;
+    let mut body = String::from("@LocalDataVersion1,1\n");
+    let mut bundles = json!({});
+    let overlay = root.join("atlas");
+    fs::create_dir(&overlay)?;
+    let mut routes = vec![];
+    for (i, name) in [
+        "Banner/DownloadBanner",
+        "ScriptActionEncrypt/01",
+        "ScriptActionEncrypt/ScriptFileList",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let alias = format!("{}.unity3d", name.replace('/', "_"));
+        let file = format!("fixture{i}.bin");
+        let data = format!("neutral{i}");
+        fs::write(overlay.join(&alias), &data)?;
+        fs::write(c.assets.root.join(&file), "base")?;
+        db.execute("INSERT INTO files VALUES(?,NULL)", [&file])?;
+        db.execute("INSERT INTO aliases VALUES(?,?)", [&alias, &file])?;
+        body.push_str(&format!("1,SYSTEM,4,0,{name}\n"));
+        bundles[name] = json!(digest(data.as_bytes()));
+        routes.push((alias, file, data));
+    }
+    drop(db);
+    let base =
+        lsg_crypto_codec::encode_index(&format!("~{}\n{body}", crc32fast::hash(body.as_bytes())))?;
+    fs::write(&c.assets.index, &base)?;
+    let dir = story_dlc::compile(
+        &source().parent().unwrap().join("demo-native"),
+        &root.join("dlc"),
+    )?;
+    let text = fs::read_to_string(dir.join("avg/0190010010.txt"))?;
+    assert!(text.contains("？1：A.") && text.contains("？2：B.") && text.ends_with("[end]\n"));
+    c.business.story_mounts.push(dir.clone());
+    let packs = story_dlc::mount(&c)?.unwrap().native_packs();
+    fs::write(
+        overlay.join("overlay.json"),
+        serde_json::to_vec(&json!({"packs":packs,"index":digest(&base),"bundles":bundles}))?,
+    )?;
+    c.business.story_assets = Some(overlay.clone());
+    let app = crate::router(&c)?;
+    let wire = master(&app).await?;
+    assert!(
+        rows(&wire, "mstQuest")?
+            .iter()
+            .any(|r| r["scriptQuestId"] == 1900100)
+    );
+    let index = request(&app, "/AssetStorage.txt", "", Value::Null, 200).await?;
+    let actual = lsg_crypto_codec::decode_index(&index)?;
+    for (alias, file, data) in &routes {
+        assert!(actual.contains(&format!("1,SYSTEM,8,{},", crc32fast::hash(data.as_bytes()))));
+        for n in [alias, file] {
+            let route = format!("/AssetStorages/Android/{n}");
+            assert_eq!(
+                request(&app, &route, "", Value::Null, 200).await?,
+                data.as_bytes()
+            );
+        }
+    }
+    drop(app);
+    fs::write(overlay.join(&routes[0].0), "changed")?;
+    assert!(crate::router(&c).is_err());
+    let path = dir.join("dlc.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    manifest["enabled"] = json!(false);
+    fs::write(path, serde_json::to_vec(&manifest)?)?;
+    let app = crate::router(&c)?;
+    assert_eq!(
+        request(&app, "/AssetStorage.txt", "", Value::Null, 200).await?,
+        base
+    );
+    let route = format!("/AssetStorages/Android/{}", routes[0].0);
+    assert_eq!(request(&app, &route, "", Value::Null, 200).await?, b"base");
+    assert!(
+        !rows(&master(&app).await?, "mstWar")?
+            .iter()
+            .any(|r| r["id"] == 1810000000)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_dlc_outcomes_without_account_rewards() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (mut c, who) = registered(root).await?;
+    c.business
+        .story_mounts
+        .push(story_dlc::compile(source(), &root.join("dlc"))?);
+    c.business
+        .story_accounts
+        .insert("1".into(), digest(A.as_bytes()));
+    let mut gateway = Gateway::load(&c)?;
+    let lib = gateway.pack.as_ref().unwrap().dlc.clone().unwrap();
+    gateway.slots[0].tables["userEquip"] = json!([{"id":55}]);
+    let before = current(&c)?;
+    let app = shared_router(Arc::new(Mutex::new(gateway)))?;
+    lib.scenario(1, 1800000011, "pick", Some(&[2]))?;
+    for status in [3, 2, 1] {
+        let id = 803000000001000_i64 + status;
+        let battle = json!({"id":id,"questId":1800000013,"questPhase":1,"battleInfo":{"userEquipId":55,"myDeck":{"svts":[]},"enemyDeck":[]}});
+        lib.start_battle(1, 1800000013, &id.to_string(), || {
+            Ok(serde_json::from_str(&json!({"battle":battle}).to_string())?)
+        })?;
+        let data = fixture_result(&battle, status)?;
+        let req = super::super::request(&who, "/battle/result", data, &id.to_string(), false)?;
+        let success = call(&app, req).await?;
+        assert_eq!(success["battleResult"], status);
+        let state = act(&app, A, json!({"action":"view"}), 200).await?;
+        assert_eq!(
+            state["run"]["scene"],
+            if status == 1 { "dawn" } else { "reef" }
+        );
+        assert_eq!(
+            state["endings"].as_array().unwrap().len(),
+            usize::from(status == 1)
+        );
+        assert_eq!(before, current(&c)?);
+    }
+    Ok(())
+}

@@ -4,6 +4,7 @@ mod asset_routes;
 pub mod business;
 pub mod byo;
 pub mod companion;
+mod dlc_assets;
 mod panel_access;
 pub mod static_file;
 pub mod story_profile;
@@ -239,6 +240,20 @@ pub fn router_shared(
         );
     }
     if config.business.enabled {
+        let gateway = match gateway {
+            None if !config.business.story_mounts.is_empty() => Some(Arc::new(
+                std::sync::Mutex::new(business::Gateway::load(config)?),
+            )),
+            other => other,
+        };
+        if let Some(g) = &gateway
+            && let Some(assets) = g
+                .lock()
+                .map_err(|_| anyhow::anyhow!("gateway lock"))?
+                .story_assets()
+        {
+            router = assets.layer(router, config)?;
+        }
         router = router.merge(match gateway {
             Some(g) => business::shared_router(g)?,
             None => business::router(config)?,

@@ -317,24 +317,10 @@ async fn signed_battle_setup_restart_and_encrypted_victory() -> Result<()> {
     let battle = current(&c)?["battle"][0].clone();
     assert_eq!(battle["questId"], 1000000);
     let app = router(&c)?;
-    let report = json!({"battleId":battle["id"],"battleResult":1,"winResult":1,"elapsedTurn":1,"reachedWave":1,
- "action":json!({"logs":"","dt":"","hd":"","data":""}).to_string()});
-    let raw = lsg_crypto_codec::msgpack_encode(&report)?;
-    let bytes = lsg_crypto_codec::rijndael::cbc(
-        &lsg_crypto_codec::rijndael::pad(&raw),
-        &[4; 32],
-        &[8; 32],
-        true,
-    )?;
+    let result_body = fixture_result(&battle, 1)?;
     let result = call(
         &app,
-        request(
-            &who,
-            "/battle/result",
-            json!({"result":STANDARD.encode(bytes)}),
-            "exit",
-            false,
-        )?,
+        request(&who, "/battle/result", result_body, "exit", false)?,
     )
     .await?;
     assert_eq!(result["battleResult"], 1);
@@ -603,3 +589,16 @@ async fn collection_login_restores_release_after_restart() -> Result<()> {
 }
 #[path = "synthetic_http/dlc.rs"]
 mod dlc;
+
+fn fixture_result(battle: &Value, status: i64) -> Result<Value> {
+    let report = json!({"battleId":battle["id"],"battleResult":status,"winResult":1,"elapsedTurn":1,"reachedWave":1,
+ "action":json!({"logs":"","dt":"","hd":"","data":""}).to_string()});
+    let raw = lsg_crypto_codec::msgpack_encode(&report)?;
+    let bytes = lsg_crypto_codec::rijndael::cbc(
+        &lsg_crypto_codec::rijndael::pad(&raw),
+        &[4; 32],
+        &[8; 32],
+        true,
+    )?;
+    Ok(json!({"result":STANDARD.encode(bytes)}))
+}

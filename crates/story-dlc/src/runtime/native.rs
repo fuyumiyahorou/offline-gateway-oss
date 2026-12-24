@@ -1,6 +1,18 @@
 use super::*;
 
 impl Library {
+    pub fn native_packs(&self) -> Map<String, String> {
+        self.packs
+            .iter()
+            .filter(|(_, p)| p.story.native.is_some())
+            .map(|(id, p)| {
+                (
+                    id.clone(),
+                    hash(&serde_json::to_vec(&p.manifest.sha256).expect("string map")),
+                )
+            })
+            .collect()
+    }
     pub fn pin(&self) -> Result<String> {
         Ok(hash(&serde_json::to_vec(&(
             "native-1",
@@ -37,7 +49,12 @@ impl Library {
                         json!({"id":s.spot_id,"warId":war,"mapId":war,"name":s.id,"activeCondType":1,"activeTargetId":0,"activeTargetValue":0,"closedMessage":"","dispCondType1":1,"dispCondType2":1,"dispTargetId1":0,"dispTargetId2":0,"dispTargetValue1":0,"dispTargetValue2":0,"flag":0,"imageId":0,"imageOfsX":0,"imageOfsY":0,"joinSpotIds":[],"nameOfsX":0,"nameOfsY":0,"nextOfsX":0,"nextOfsY":0,"questOfsX":0,"questOfsY":0,"script":{},"x":0,"y":0}),
                     );
                 }
-                let script = if rewind { q } else { s.script_id };
+                let script = story
+                    .native
+                    .as_ref()
+                    .map_or(if rewind { q } else { s.script_id }, |native| {
+                        native.script_base + index as u32
+                    });
                 let label = if rewind { "Rewind checkpoint" } else { &s.id };
                 add(
                     "mstQuest",

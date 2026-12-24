@@ -1,12 +1,105 @@
 # Story DLC v1
 
-A pack is data for the offline gateway's bundled web client. The gateway
-publishes a separate projected view for that client. The native bootstrap,
-reward engine and asset index stay independent. The web script format and
-battle controls are specific to this client. No device or native renderer
-is required.
+The same external story graph drives the web player and the native gateway.
+Native rendering additionally requires a matching local resource provider.
+The server reads the original runtime, routes and asset index and constructs
+a separate response projection. Private resources stay outside this repository.
 
-## Build and mount
+## Native client 2.139.3
+
+Build the original lighthouse demo from the workspace with an external
+destination. Set PYTHONPATH to the directory containing your trusted local
+story_resource_provider module. Use a new destination on each build.
+
+```sh
+cargo run --offline --release -p story-dlc -- examples/demo-native /private/dlc
+python scripts/story_overlay.py /private/native /private/dlc/demo-native
+```
+
+Supply all active native pack directories to the second command. The optional
+`--banner demo-native /private/alternate.png` replaces just this board. Use a
+450 × 134, 8-bit RGBA PNG, with transparent corners and artwork inset from the
+edge. The shared atlas stores separate color and alpha planes. The builder
+appends aligned rows, preserves existing texture blocks, adds both sprite
+aliases and reopens the resulting bundles before publishing the output.
+The demo draws a lighthouse in Rust if the native banner field is omitted.
+A pack may instead name a PNG under assets. Keep licensed artwork private.
+
+```toml
+[business]
+story_mounts = ["dlc/demo-native"]
+story_assets = "native"
+```
+
+Add these keys to an existing enabled runtime-pack configuration.
+Use a fresh overlay directory for changes. Switch the configuration and
+restart the server, then relaunch the client to refresh cached assets.
+Removing the last mount or disabling all packs bypasses the overlay even
+when story_assets remains set. Rebuild the atlas for the remaining set
+when removing one of several native packs. Stale sets fail closed.
+No file watcher or modification of the base database is required.
+
+The external provider implements the following local calls used by
+[scripts/story_overlay.py](../scripts/story_overlay.py).
+
+* index() returns the encoded base index bytes. bundles() returns a map
+  of resource names to base bytes for Banner/DownloadBanner,
+  ScriptActionEncrypt/01 and ScriptActionEncrypt/ScriptFileList.
+* open(name, bytes) returns a UnityPy environment. pack(name, env) returns
+  client-ready bytes. members(env) maps text asset stems to object readers.
+  encode(sid, utf8_bytes) and decode(sid, payload) handle AVG members.
+  read_list(payload) and write_list(text) handle the newline-delimited
+  file list. Keep all codec configuration in the local provider.
+* pages(env) yields atlas reader, sprite tree and ordered color/mask
+  texture readers. compress(image, 6, 90, 8) returns ASTC blocks.
+  reader(bytes) wraps the stream as a UnityPy binary reader.
+
+overlay.json pins the original index, all active native pack digest maps
+and the three output bundles with SHA-256. The server checks those bindings,
+replaces lengths and CRCs in a memory-only copy of the index, re-encodes
+its checksum and serves the same verified bytes by alias and indexed hash.
+Asset and master versions include the overlay identity. A missing provider
+prevents building private bundles. The provider is never executed by the
+server or selected by untrusted story data.
+
+### AVG and native state
+
+The native field sets script_base in 1900000..1999999. Reserve a consecutive
+range covering the scenes and optional rewind entry. These aliases are
+checked separately from the normal 18xxxxxxxx IDs. The phase-one start file
+is the eight-digit zero-padded alias followed by 10.txt under avg. The
+compiler emits scene, fade, actor, face, audio reference, message, choice
+and end commands. Native references in each scene are independent of the
+web filenames. For example, `"avg":{"background":10000,"transition":"black"}`.
+Set sprites to up to three objects with integer id and face. Set bgm and
+se to installed local resource identifiers. No recording is bundled.
+Dialogue and labels are literals. Control delimiters are rejected.
+Use one decision per scene. Native routeSelect numbers are one-based.
+The server enforces flag guards even if a locked choice is visible.
+
+Each war is a child of the gate list. The response combines mstWar, mstMap,
+mstSpot, mstQuest, mstQuestPhase and unambiguous mstQuestRelease prerequisites.
+A battle_encounter must contain source_quest for native play. Use an available
+phase-one encounter compatible with the selected account. The demo uses
+94061636. The gateway copies stage and background metadata and maps support
+selection to the source quest. Signed /battle/setup builds a real battle
+on disposable player tables and counters. Only the frozen encounter is
+persisted in the DLC store. /battle/result validates the battle identity
+and action record. Victory advances the graph. Defeat and retreat release
+the encounter without advancing. No base reward settlement runs.
+
+The native account key is the decimal local user ID. Bind a web control
+token to that same ID only for authorized local control. Branch preflight
+initializes the checkpoint. A valid /battle/scenario commits one transition.
+Ending collection occurs on entry. Set rewind_id to a separate reserved
+quest ID to expose a repeatable return to the first choice. Loading a slot
+invalidates the pending encounter and restores only the run. Collected
+endings survive. Login and result packets synthesize userQuest rows for
+the client without writing them to the account. Ordinary login can still
+apply the gateway's normal daily updates. Native battle resume after
+interruption and mid-session pack switching are outside this protocol.
+
+## Web player build and mount
 
 From the workspace root run
 
@@ -127,7 +220,7 @@ revision on every write. Example requests for independent actions follow.
 ```
 
 Use save with a named slot, load with any existing slot, advance for an
-ordinary transition and strike for a battle. Each strike removes one HP.
+ordinary transition and strike for a web-only battle. Each strike removes one HP.
 Only the server can settle victory at zero HP and open the next quest.
 There are no native party, currency or reward operations. Unknown credentials
 return 401. Stale revisions, invalid actions and incompatible saves return

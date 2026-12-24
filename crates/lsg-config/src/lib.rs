@@ -26,6 +26,7 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Business {
     pub story_mounts: Vec<PathBuf>,
+    pub story_assets: Option<PathBuf>,
     pub story_accounts: std::collections::BTreeMap<String, String>,
     pub historical_events: bool,
     pub runtime_pack: Option<PathBuf>,
@@ -44,6 +45,7 @@ impl Default for Business {
     fn default() -> Self {
         Self {
             story_mounts: vec![],
+            story_assets: None,
             story_accounts: Default::default(),
             historical_events: false,
             runtime_pack: None,
@@ -180,6 +182,7 @@ impl Config {
                 &mut config.codec.cache_keys,
                 &mut config.byo.labels,
                 &mut config.byo.historical_windows,
+                &mut b.story_assets,
                 &mut b.runtime_pack,
                 &mut b.bootstrap,
                 &mut b.summon_catalog,

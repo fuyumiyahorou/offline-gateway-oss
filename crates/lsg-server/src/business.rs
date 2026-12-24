@@ -276,6 +276,9 @@ fn metadata(db: &Connection, key: &str) -> Result<Option<String>> {
 }
 
 impl Gateway {
+    pub(crate) fn story_assets(&self) -> Option<Arc<crate::dlc_assets::Assets>> {
+        self.pack.as_ref()?.assets.clone()
+    }
     fn replay_source_view(
         &self,
         index: usize,
@@ -2167,7 +2170,7 @@ impl Gateway {
         let original = success["dataVer"]
             .as_u64()
             .context("bootstrap data version")?;
-        let data_version = projection.data_version(original)?
+        let mut data_version = projection.data_version(original)?
             + if self.config.business.economy == "offline_boosted" {
                 20_000_005
             } else {
@@ -2232,6 +2235,11 @@ impl Gateway {
         }
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref()) {
             identity["story_dlc"] = json!(lib.pin()?);
+            if let Some(assets) = self.story_assets() {
+                identity["story_assets"] = json!(assets.pin);
+                data_version += 1 + u64::from_str_radix(&assets.pin[..6], 16)?;
+                ensure!(data_version <= i32::MAX as u64, "asset version overflow");
+            }
         }
         // A fresh companion may start with an empty version ledger while
         // Unity still holds the previous release's first dateVer.

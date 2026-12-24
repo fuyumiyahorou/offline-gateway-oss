@@ -8,6 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+mod beacon;
 mod runtime;
 pub use runtime::{Library, attach, mount, routes};
 type Flags = Map<String, Flag>;
@@ -26,6 +27,9 @@ struct Story {
     war_id: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rewind_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native: Option<Native>,
+
     scenes: Vec<Scene>,
 }
 #[derive(Serialize, Deserialize)]
@@ -35,6 +39,8 @@ struct Scene {
     spot_id: u32,
     quest_id: u32,
     script_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    avg: Option<Stage>,
     background: Option<String>,
     bgm: Option<String>,
     #[serde(default)]
@@ -110,6 +116,90 @@ fn media(name: &str, audio: bool) -> Result<()> {
     );
     Ok(())
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Native {
+    script_base: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    banner: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Actor {
+    id: u32,
+    face: u16,
+}
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Stage {
+    background: Option<u32>,
+    sprites: Vec<Actor>,
+    bgm: Option<String>,
+    se: Option<String>,
+    transition: Option<String>,
+}
+
+fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
+    let default = Stage::default();
+    let stage = scene.and_then(|s| s.avg.as_ref()).unwrap_or(&default);
+    let mut lines = vec![format!("[scene {}]", stage.background.unwrap_or(10000))];
+    ensure!(stage.sprites.len() <= 3, "at most three actors");
+    for (i, a) in stage.sprites.iter().enumerate() {
+        let letter = ['A', 'B', 'C'][i];
+        let pos = if stage.sprites.len() == 1 {
+            0
+        } else {
+            [1, 2, 0][i]
+        };
+        lines.extend([
+            format!("[charaSet {letter} {} 0 Actor{letter}]", a.id),
+            format!("[charaFace {letter} {}]", a.face),
+            format!("[charaFadein {letter} 0 {pos}]"),
+        ]);
+    }
+    for (cmd, track) in [("bgm", &stage.bgm), ("se", &stage.se)] {
+        if let Some(id) = track {
+            ensure!(key(id), "invalid sound reference");
+            lines.push(format!("[{cmd} {id}]"));
+        }
+    }
+    let fade = stage.transition.as_deref().unwrap_or("black");
+    ensure!(matches!(fade, "black" | "white"), "invalid transition");
+    lines.extend([format!("[fadein {fade} 0.4]"), "[wait fade]".into()]);
+    let literal = |s: &str| -> Result<()> {
+        ensure!(
+            !s.trim().is_empty()
+                && !s.contains(['[', ']', '＠', '？'])
+                && !s.chars().any(char::is_control),
+            "unsafe AVG literal"
+        );
+        Ok(())
+    };
+    if let Some(s) = scene {
+        for text in &s.dialogue {
+            literal(text)?;
+            lines.extend(["＠".into(), format!("{text}[k]"), String::new()]);
+        }
+        for (i, c) in s.choices.iter().enumerate() {
+            literal(&c.label)?;
+            lines.push(format!("？{}：{}", i + 1, c.label));
+        }
+        if !s.choices.is_empty() {
+            lines.push("？！".into());
+        }
+    } else {
+        lines.extend(["＠".into(), "Return to the checkpoint.[k]".into()]);
+    }
+    lines.extend([
+        "[messageOff]".into(),
+        format!("[fadeout {fade} 0.4]"),
+        "[wait fade]".into(),
+        "[soundStopAll]".into(),
+        "[end]".into(),
+        String::new(),
+    ]);
+    Ok(lines.join("\n").into_bytes())
+}
 type Files = Map<String, Vec<u8>>;
 impl Story {
     fn scene(&self, id: &str) -> Result<&Scene> {
@@ -143,6 +233,38 @@ impl Story {
         let mut names = Set::new();
         let mut files = Files::new();
         files.insert("story.json".into(), serde_json::to_vec(self)?);
+        if let Some(native) = &self.native {
+            let (path, png) = if let Some(name) = &native.banner {
+                media(name, false)?;
+                ensure!(name.ends_with(".png"), "native banner extension");
+                let path = format!("assets/{name}");
+                let data = local(root, &path)?;
+                (path, data)
+            } else {
+                ("assets/beacon.png".to_owned(), beacon::render()?)
+            };
+            ensure!(
+                png.starts_with(b"\x89PNG\r\n\x1a\n")
+                    && png.get(12..26)
+                        == Some(&b"IHDR\x00\x00\x01\xc2\x00\x00\x00\x86\x08\x06"[..]),
+                "expected 450x134 RGBA8 banner"
+            );
+            files.insert(path, png);
+            for (offset, scene) in self
+                .scenes
+                .iter()
+                .map(Some)
+                .chain(self.rewind_id.map(|_| None))
+                .enumerate()
+            {
+                let id = native
+                    .script_base
+                    .checked_add(u32::try_from(offset)?)
+                    .context("script overflow")?;
+                ensure!((1_900_000..2_000_000).contains(&id), "native script range");
+                files.insert(format!("avg/{id:08}10.txt"), avg(scene)?);
+            }
+        }
         let mut spots = vec![];
         let mut quests = vec![];
         let mut releases = vec![];
@@ -164,6 +286,10 @@ impl Story {
                 s.id
             );
             if let Some(b) = &s.battle_encounter {
+                ensure!(
+                    self.native.is_none() || matches!(b.source_quest, Some(1..=1_799_999_999)),
+                    "native battle requires a source quest"
+                );
                 ensure!(
                     b.hp > 0 && s.goto_scene.is_some(),
                     "battle needs hp and goto_scene"

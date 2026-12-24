@@ -16,3 +16,5 @@ tempfile.workspace = true
 tokio.workspace = true
 lsg-config = { path = "../lsg-config" }
 bytes = "1"
+flate2.workspace = true
+crc32fast = "1"

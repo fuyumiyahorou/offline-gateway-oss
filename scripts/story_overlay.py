@@ -1,0 +1,170 @@
+"""Build a private native overlay with the operator's local resource codec."""
+import argparse
+import copy
+import hashlib
+import json
+import re
+import tempfile
+from pathlib import Path
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def atlas(codec, payload, tiles):
+    from PIL import Image
+    env = codec.open("Banner/DownloadBanner", payload)
+    pages = list(codec.pages(env))
+    names = {s["name"] for _, tree, _ in pages for s in tree["mSprites"]}
+    obj, tree, refs = pages[-1]
+    textures = [ref.read() for ref in refs]
+    require(len(textures) == 2, "expected color and mask")
+    width, height = textures[0].m_Width, textures[0].m_Height
+    columns = width // 462
+    require(columns > 0, "narrow atlas")
+    delta = 144 * ((len(tiles) + columns - 1) // columns)
+    require(height + delta <= 8192, "atlas capacity exceeded")
+    canvas = Image.new("RGBA", (width, delta))
+    for i, (war, tile) in enumerate(sorted(tiles.items())):
+        x, y = 6 + i % columns * 462, 5 + i // columns * 144
+        canvas.paste(tile, (x, y))
+        for stem in ("questboard_cap", "chaldea_category_"):
+            name = stem + str(war)
+            require(name not in names, "duplicate sprite " + name)
+            row = dict.fromkeys(tree["mSprites"][0], 0)
+            row.update(name=name, x=x, y=y+height, width=450, height=134)
+            tree["mSprites"].append(row)
+    obj.save_typetree(tree)
+    resource, = [s for s in env.file.files if s.endswith(".resS")]
+    original = env.file.files[resource]
+    stream = bytearray(original.bytes)
+    for tex, plane in zip(textures, (canvas.convert("RGB"), canvas.getchannel("A"))):
+        require((tex.m_TextureFormat, tex.m_Width, tex.m_Height) == (50, width, height),
+                "unsupported atlas texture")
+        ref = tex.m_StreamData
+        blocks = codec.compress(plane.convert("RGBA"), 6, 90, 8)
+        blocks += stream[ref.offset:ref.offset+ref.size]
+        ref.offset = len(stream)
+        tex.m_Height += delta
+        ref.size = tex.m_CompleteImageSize = len(blocks)
+        stream.extend(blocks)
+        tex.save()
+    reader = codec.reader(bytes(stream))
+    reader.flags = original.flags
+    env.file.files[resource] = reader
+    data = codec.pack("Banner/DownloadBanner", env)
+    check = list(codec.pages(codec.open("Banner/DownloadBanner", data)))
+    require(check[-1][1]["mSprites"] == tree["mSprites"], "atlas verification")
+    return data
+
+
+def scripts(codec, base, additions):
+    group = "ScriptActionEncrypt/01"
+    listing = "ScriptActionEncrypt/ScriptFileList"
+    env = codec.open(group, base[group])
+    files = codec.open(listing, base[listing])
+    file_list = codec.members(files)["ScriptFileList"].read()
+    names = codec.read_list(file_list.m_Script).splitlines()
+    bundle, = [o for o in env.objects if o.type.name == "AssetBundle"]
+    tree = bundle.read_typetree()
+    objects = bundle.assets_file.objects
+    existing = codec.members(env)
+    template = next(iter(existing.values()))
+    container = tree["m_Container"]
+    prefix = container[0][0].rsplit("/", 2)[0]
+    for sid, text in sorted(additions.items()):
+        require(sid + ".txt" not in names and sid not in existing, "script collision")
+        member = copy.copy(template)
+        member.path_id = max(objects) + 1
+        require(member.path_id < 2**63, "object identity overflow")
+        stage = member.read()
+        stage.m_Name = sid
+        stage.m_Script = codec.encode(sid, text)
+        stage.save()
+        objects[member.path_id] = member
+        ptr = dict(m_FileID=0, m_PathID=member.path_id)
+        preload = tree["m_PreloadTable"]
+        container.append((f"{prefix}/{sid[:6]}/{sid}.txt",
+                          dict(asset=ptr, preloadIndex=len(preload), preloadSize=1)))
+        preload.append(ptr)
+        names.append(sid + ".txt")
+    container.sort(key=lambda pair: pair[0])
+    bundle.save_typetree(tree)
+    file_list.m_Script = codec.write_list("\n".join(names) + "\n")
+    file_list.save()
+    output = {group: codec.pack(group, env), listing: codec.pack(listing, files)}
+    checked = codec.open(group, output[group])
+    restored = codec.members(checked)
+    actual = codec.members(codec.open(listing, output[listing]))["ScriptFileList"].read()
+    require(codec.read_list(actual.m_Script).splitlines() == names, "script list mismatch")
+    for sid, text in additions.items():
+        require(codec.decode(sid, restored[sid].read().m_Script) == text, "script mismatch")
+        require(f"{prefix}/{sid[:6]}/{sid}.txt" in checked.container, "container mismatch")
+    return output
+
+
+def build(codec, output, packs, banners):
+    from PIL import Image
+    tiles, additions, pins = {}, {}, {}
+    for root in packs:
+        manifest = json.loads((root/"dlc.json").read_bytes())
+        if not manifest["enabled"]:
+            continue
+        ir = json.loads((root/"story.json").read_bytes())
+        if "native" not in ir:
+            continue
+        key = ir["pack_id"]
+        require(key not in pins and ir["war_id"] not in tiles, "pack collision")
+        hashes = manifest["sha256"]
+        pins[key] = digest(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode())
+        def local(name):
+            path = (root/name).resolve(strict=True)
+            require(path.is_relative_to(root.resolve()), "escaped pack")
+            data = path.read_bytes()
+            require(digest(data) == hashes[name], "modified pack " + name)
+            return data
+        local("story.json")
+        import io
+        source = banners.get(key) or io.BytesIO(local("assets/"+(ir["native"].get("banner") or "beacon.png")))
+        with Image.open(source) as image:
+            require((image.format, image.mode, image.size) == ("PNG", "RGBA", (450, 134)),
+                    "expected RGBA 450x134 banner")
+            tiles[ir["war_id"]] = image.copy()
+        for name in hashes:
+            match = re.fullmatch(r"avg/(019[0-9]{5}10)\.txt", name)
+            if match:
+                sid = match.group(1)
+                require(sid not in additions, "duplicate script")
+                additions[sid] = local(name)
+    require(additions and tiles and banners.keys() <= pins.keys(), "check pack selection")
+    base = codec.bundles()
+    result = scripts(codec, base, additions)
+    banner = "Banner/DownloadBanner"
+    result[banner] = atlas(codec, base[banner], tiles)
+    manifest = dict(packs=pins, index=digest(codec.index()),
+                    bundles={k: digest(data) for k, data in result.items()})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    require(not output.exists(), "use a fresh output directory")
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        stage = Path(tmp)/"overlay"
+        stage.mkdir()
+        for name, data in result.items():
+            (stage/(name.replace("/", "_")+".unity3d")).write_bytes(data)
+        (stage/"overlay.json").write_text(json.dumps(manifest, sort_keys=True), "utf8")
+        stage.rename(output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("packs", nargs="+", type=Path)
+    parser.add_argument("--banner", nargs=2, action="append", default=[], metavar=("PACK","PNG"))
+    args = parser.parse_args()
+    import story_resource_provider
+    build(story_resource_provider, args.output, args.packs, dict(args.banner))

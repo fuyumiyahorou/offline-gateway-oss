@@ -15,7 +15,11 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_.-]{1,64}$"
     },
-    "rewind_id": {"type":"integer","minimum":1800000000,"maximum":1899999999},
+    "rewind_id": {
+      "type": "integer",
+      "minimum": 1800000000,
+      "maximum": 1899999999
+    },
     "war_id": {
       "type": "integer",
       "minimum": 1800000000,
@@ -163,7 +167,11 @@
               "name": {
                 "type": "string"
               },
-              "source_quest": {"type":"integer","minimum":1,"maximum":1799999999},
+              "source_quest": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1799999999
+              },
               "hp": {
                 "type": "integer",
                 "minimum": 1,
@@ -174,6 +182,53 @@
               "name",
               "hp"
             ]
+          },
+          "avg": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "background": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "transition": {
+                "enum": [
+                  "black",
+                  "white"
+                ]
+              },
+              "sprites": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "face"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "face": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 65535
+                    }
+                  }
+                }
+              },
+              "bgm": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "se": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            }
           }
         },
         "required": [
@@ -207,6 +262,24 @@
         }
       },
       "minItems": 1
+    },
+    "native": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "script_base"
+      ],
+      "properties": {
+        "script_base": {
+          "type": "integer",
+          "minimum": 1900000,
+          "maximum": 1999999
+        },
+        "banner": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}\\.png$"
+        }
+      }
     }
   },
   "required": [
