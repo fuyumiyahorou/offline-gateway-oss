@@ -73,29 +73,17 @@ pub fn attach(
     Ok(app.route(PATH, route))
 }
 
-fn slot<'a>(config: &'a Config, name: &'a str) -> Result<Slot<'a>> {
-    ensure!(
-        name.strip_prefix("slot-")
-            .is_some_and(|x| x.parse::<u32>().is_ok())
-    );
-    let entry = config
-        .business
-        .slots
-        .iter()
-        .find(|s| s.hot == config.runtime.saves.join(format!("{name}.sqlite")))
-        .context("unknown slot")?;
-    Ok(Slot {
-        hot: &entry.hot,
-        bookmarks: &config.runtime.bookmarks,
-        name,
-    })
-}
-
 fn exchange(config: &Config, gateway: &Mutex<Gateway>, data: &[u8]) -> Result<Vec<u8>> {
     let (&mode, data) = data.split_first().context("mode")?;
     ensure!(matches!(mode, 1 | 2 | 4 | 5));
     let n = data.iter().take(20).position(|&x| x == 0).context("slot")?;
-    let slot = slot(config, std::str::from_utf8(&data[..n])?)?;
+    let name = std::str::from_utf8(&data[..n])?;
+    let hot = crate::phone_sync::sync_path(config, name)?;
+    let slot = Slot {
+        hot: &hot,
+        bookmarks: &config.runtime.bookmarks,
+        name,
+    };
     let (phone, file) = slot.stage(&data[n + 1..])?;
     let mut guard = gateway
         .lock()
@@ -116,7 +104,12 @@ fn exchange(config: &Config, gateway: &Mutex<Gateway>, data: &[u8]) -> Result<Ve
 
 pub fn run(config: &Config, root: &Path) -> Result<()> {
     let name = std::env::args().nth(3).context("slot")?;
-    let slot = slot(config, &name)?;
+    let hot = crate::phone_sync::sync_path(config, &name)?;
+    let slot = Slot {
+        hot: &hot,
+        bookmarks: &config.runtime.bookmarks,
+        name: &name,
+    };
     let mode = match std::env::args().nth(4).as_deref() {
         Some("pull") => 1,
         Some("push") => 2,

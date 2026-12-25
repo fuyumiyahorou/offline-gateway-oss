@@ -393,7 +393,7 @@ pub fn edit(
             row["updatedAt"] = json!(at);
         }
         "/userStatus/flagSet" => {
-            let allowed = [20, 9, 10, 17, 18, 19, 28];
+            let allowed = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 17, 18, 19, 20, 28];
             let mut value = tables["userGame"][0]["flag"]
                 .as_i64()
                 .context("option word")?;
@@ -404,7 +404,7 @@ pub fn edit(
                 } else {
                     vec![]
                 };
-                ensure!(flags.len() <= 7, "too many option flags");
+                ensure!(flags.len() <= allowed.len(), "too many option flags");
                 for flag in flags {
                     let f = flag.as_i64().context("option index")?;
                     ensure!(

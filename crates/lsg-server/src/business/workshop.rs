@@ -396,6 +396,27 @@ fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Re
         .find(|r| r["id"] == id)
         .context("shop offer")?;
     let event = n(row, "eventId");
+    if row["shopType"] == 16 {
+        ensure!(
+            event == 0
+                && row["purchaseType"] == 4
+                && row["setNum"] == 1
+                && n(row, "baseShopId") > 0
+                && n(row, "limitNum") > 0
+                && ((row["payType"] == 10 && row["itemIds"] == json!([18]))
+                    || (row["payType"] == 4 && row["itemIds"] == json!([0]))),
+            "invalid archive exchange"
+        );
+        let targets = rows(row, "targetIds")?;
+        ensure!(
+            targets.len() == 1
+                && targets[0].as_i64().is_some_and(|id| id > 0)
+                && n(row, "openedAt") <= at
+                && at < n(row, "closedAt"),
+            "invalid archive target or period"
+        );
+        return Ok(row.clone());
+    }
     if event > 0 && row["shopType"] == 1 {
         ensure!(
             row["payType"] == 6
@@ -1231,6 +1252,20 @@ fn two_coupon_generations_preserve_storage_and_remaining_balance() -> Result<()>
     Ok(())
 }
 
+#[test]
+fn archive_exchange_credits_present_and_shares_stock() -> Result<()> {
+    let m = json!({"mstConstant":[{"name":"MAX_PRESENT_BOX_NUM","value":10}],"mstShop":[{"id":7,"baseShopId":5,"eventId":0,"shopType":16,"openedAt":1,"closedAt":900,"prices":[3],"itemIds":[18],"payType":10,"purchaseType":4,"limitNum":1,"setNum":1,"targetIds":[101],"defaultLimitCount":4,"defaultLv":80}]});
+    let mut t = json!({"userGame":[{"userId":9,"rarePri":6}],"userItem":[{"itemId":18,"num":6}],"userShop":[],"battle":[],"userPresentBox":[]});
+    let mut c = BTreeMap::new();
+    let buy = serde_json::from_value(json!({"id":7,"num":1}))?;
+    purchase(&m, &mut t, &mut c, &buy, 10)?;
+    assert_eq!(t["userGame"][0]["rarePri"], 3);
+    assert_eq!(t["userItem"][0]["num"], 3);
+    assert_eq!(t["userShop"][0]["shopId"], 5);
+    assert_eq!(t["userPresentBox"][0]["objectId"], 101);
+    assert!(purchase(&m, &mut t, &mut c, &buy, 10).is_err());
+    Ok(())
+}
 #[test]
 fn event_exchange_requires_activation_and_uses_native_stock() -> Result<()> {
     let mut master = json!({"_history":[{"events":[80],"shopIds":[7],"tokens":[901]}],

@@ -52,6 +52,7 @@ pub fn import(c: &Config, root: &Path, id: &str) -> Result<()> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     );
     let dir = root.join("backups").join(&dest);
+    fs::create_dir_all(root.join("backups"))?;
     fs::create_dir(&dir)?;
     for kind in ["hot", "cold"] {
         let filename = format!("{kind}.sqlite");
@@ -73,8 +74,62 @@ pub fn import(c: &Config, root: &Path, id: &str) -> Result<()> {
             "export changed"
         );
     }
-    fs::write(dir.join("complete"), name)?;
+    fs::write(dir.join("complete"), &name)?;
+    if let Some(code) = name.strip_prefix("account-")
+        && code.len() == 9
+        && code.bytes().all(|b| b.is_ascii_digit())
+        && !c.business.slots.iter().any(|s| s.name == name)
+    {
+        let hot = c.runtime.saves.join(format!("{name}.sqlite"));
+        if !hot.with_extension("complete.json").try_exists()? {
+            return install_new(c, &dir, code);
+        }
+    }
     restore(c, root, &dest)
+}
+// Only trusted, digest-checked exports can introduce a new dynamic account.
+// Never infer a missing pair from a lone hot database.
+fn install_new(c: &Config, dir: &Path, code: &str) -> Result<()> {
+    let source = dir.join("hot.sqlite");
+    let incoming = super::phone_sync::inspect(&source)?;
+    let uid = code.parse::<i64>()?;
+    let tables = lsg_store::state(&lsg_store::readonly(&source)?)?;
+    ensure!(
+        uid > 0
+            && tables["userGame"][0]["userId"] == uid
+            && tables["userGame"][0]["friendCode"] == code,
+        "account filename mismatch"
+    );
+    let audit = lsg_store::readonly(&dir.join("cold.sqlite"))?;
+    audit.prepare("SELECT sequence,event_key,revision,payload FROM a23_audit_events LIMIT 0")?;
+    for other in lsg_server::business::Gateway::published_slots(c)? {
+        let state = lsg_store::state(&lsg_store::readonly(&other.hot)?)?;
+        let game = &state["userGame"][0];
+        ensure!(
+            game["userId"] != uid && game["friendCode"] != code,
+            "account already present"
+        );
+    }
+    let stage = |folder: &Path, db: &rusqlite::Connection| -> Result<_> {
+        fs::create_dir_all(folder)?;
+        let dst = folder.join(format!("account-{code}.sqlite"));
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            ensure!(
+                !folder
+                    .join(format!("account-{code}.sqlite{suffix}"))
+                    .try_exists()?,
+                "partial account exists"
+            );
+        }
+        let temp = tempfile::NamedTempFile::new_in(folder)?.into_temp_path();
+        db.backup("main", &temp, None)?;
+        super::companion::checked(&lsg_store::readonly(&temp)?)?;
+        Ok((temp, dst))
+    };
+    let (hot_tmp, hot) = stage(&c.runtime.saves, &lsg_store::readonly(&source)?)?;
+    let (cold_tmp, cold) = stage(&c.runtime.audit, &audit)?;
+    lsg_store::publish_pair(hot_tmp, cold_tmp, &hot, &cold, incoming.revision)?;
+    Ok(())
 }
 pub fn restore(c: &Config, root: &Path, backup: &str) -> Result<()> {
     ensure!(
@@ -139,6 +194,51 @@ pub fn restore(c: &Config, root: &Path, backup: &str) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn first_import_publishes_complete_pair_without_replacing_partial_data() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let mut c = Config::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../config.example.toml")
+            .canonicalize()?,
+    )?;
+    c.business.slots.clear();
+    c.runtime.saves = root.join("saves");
+    c.runtime.audit = root.join("audit");
+    let dir = root.join("exports/demo");
+    fs::create_dir_all(&dir)?;
+    let hot = dir.join("hot.sqlite");
+    let cold = dir.join("cold.sqlite");
+    lsg_store::create_account(
+        &hot,
+        &cold,
+        &json!({"userGame":[{"userId":4,"friendCode":"000000004"}],"battle":[]}),
+    )?;
+    let db = rusqlite::Connection::open(&hot)?;
+    db.execute(
+        "INSERT INTO metadata(k,v) VALUES('a23:identity',?)",
+        [json!({"user_id":4}).to_string()],
+    )?;
+    db.pragma_update(None, "journal_mode", "DELETE")?;
+    drop(db);
+    let name = "account-000000004";
+    fs::write(dir.join("complete"), name)?;
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(
+            &json!({"schema":1,"slot":name,"hot":super::story_profile::digest(&hot)?,"cold":super::story_profile::digest(&cold)?}),
+        )?,
+    )?;
+    import(&c, root, "demo")?;
+    let path = super::phone_sync::sync_path(&c, name)?;
+    assert_eq!(
+        lsg_store::state(&lsg_store::readonly(&path)?)?["userGame"][0]["userId"],
+        4
+    );
+    assert!(install_new(&c, &dir, "000000004").is_err());
+    Ok(())
+}
 #[test]
 fn synthetic_pair_restore_protects_newer_revision() -> Result<()> {
     let dir = tempfile::tempdir()?;

@@ -393,14 +393,20 @@ impl Gateway {
         source: &std::path::Path,
         install: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let index = self
-            .config
-            .business
+        // Newly registered accounts may not occur in the static slot list.
+        // Bind to the actual open file, independently of directory ordering.
+        let target = hot.canonicalize()?;
+        let slot = self
             .slots
-            .iter()
-            .position(|entry| entry.hot == hot)
+            .iter_mut()
+            .find(|s| {
+                s.hot.path().is_some_and(|path| {
+                    std::path::Path::new(path)
+                        .canonicalize()
+                        .is_ok_and(|p| p == target)
+                })
+            })
             .context("unknown slot")?;
-        let slot = &mut self.slots[index];
         let db = lsg_store::readonly(source)?;
         let tables = lsg_store::state(&db)?;
         let identity: Identity =

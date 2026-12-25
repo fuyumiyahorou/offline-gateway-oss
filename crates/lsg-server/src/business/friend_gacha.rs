@@ -51,6 +51,45 @@ pub(super) fn next_code(tables: &Value, counters: &BTreeMap<String, i64>) -> Res
     Ok(id)
 }
 
+// Only freshly allocated draw instances qualify. The collection has already
+// recorded the draw. Use the ordinary sale transaction for wallet limits.
+fn auto_sale(master: &Value, tables: &mut Value, infos: &mut [Value], at: i64) -> Result<()> {
+    let flags = tables["userGame"][0]["flag"].as_i64().unwrap_or_default() & 0x1ff;
+    if flags == 0 {
+        return Ok(());
+    }
+    let mut selected = Vec::new();
+    for info in infos {
+        let base = match info["type"].as_i64() {
+            Some(3) => 0,
+            Some(7) => 3,
+            Some(6) => 6,
+            _ => continue,
+        };
+        let sid = &info["objectId"];
+        let rank = list(master, "mstSvtLimit")
+            .find(|r| r["svtId"] == *sid && r["limitCount"] == 0)
+            .and_then(|r| r["rarity"].as_i64())
+            .context("FP card rarity")?;
+        if !(1..=3).contains(&rank) || flags & (1 << (base + rank - 1)) == 0 {
+            continue;
+        }
+        let card = def(master, sid)?;
+        ensure!(
+            card["type"] == info["type"] && card["sellRarePri"] == 0,
+            "FP sale identity"
+        );
+        info["sellQp"] = card["sellQp"].clone();
+        info["sellMana"] = card["sellMana"].clone();
+        selected.push(json!({"id":info["userSvtId"],"num":1}));
+    }
+    if !selected.is_empty() {
+        let fields = serde_json::from_value(json!({"sellData":selected,"sellCommandCode":[]}))?;
+        inventory::sell(master, tables, &fields, at)?;
+    }
+    Ok(())
+}
+
 pub fn draw(
     master: &Value,
     catalog: &summon_rules::Catalog,
@@ -239,6 +278,7 @@ pub fn draw(
         };
         infos.push(json!({"isNew":first,"userSvtId":instance_id,"type":kind,"objectId":sid,"num":1,"limitCount":0,"sellQp":0,"sellMana":0,"svtCoinNum":coins}));
     }
+    auto_sale(master, tables, &mut infos, at)?;
     let total_key = format!("total-draws:{name}");
     let draws = counters[&total_key] + count;
     counters.insert(total_key, draws);

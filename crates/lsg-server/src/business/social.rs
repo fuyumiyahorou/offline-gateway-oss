@@ -232,6 +232,7 @@ pub fn read(
         }
     }
     let mut wrappers = admitted;
+    expose_retired_npcs(master, quest, phase, &mut wrappers);
     let fallback = wrappers.is_empty()
         && ((allowed && ((quest, phase) == (1000003, 1) || followers.is_empty()))
             || (p["isNpcOnly"] == true && history_guest(master, quest, phase)));
@@ -281,15 +282,47 @@ pub(super) fn guest_wrapper(master: &Value, quest: i64, phase: i64) -> Result<Va
     )
 }
 
+// Fixed actors are no longer placed by an event deck in a retired
+// formation. Expose them as selectable NPCs only after release checks.
+// Never alter the separate treasure-device flags on actor definitions.
+fn expose_retired_npcs(master: &Value, quest: i64, phase: i64, wrappers: &mut [Value]) {
+    if wrappers.is_empty()
+        || !wrappers.iter().all(|r| r["flag"] == 4)
+        || !retired_combat(master, quest, phase)
+    {
+        return;
+    }
+    for row in wrappers {
+        row["flag"] = json!(0);
+    }
+}
+
+#[test]
+fn retired_fixed_support_is_selectable_only_in_archived_combat() {
+    let m = json!({"_history":[{"tier":"T3","quests":[{"id":17,"combat":[2]}]}]});
+    let mut rows = vec![json!({"id":1000,"flag":4,"leaderSvtId":12}); 6];
+    expose_retired_npcs(&m, 17, 1, &mut rows);
+    assert!(rows.iter().all(|r| r["flag"] == 4));
+    expose_retired_npcs(&m, 17, 2, &mut rows);
+    assert!(
+        rows.iter()
+            .all(|r| r["flag"] == 0 && r["leaderSvtId"] == 12)
+    );
+}
+
 // The offline T3/T4 projection retires timed event decks. Only a phase
 // without any source wrapper may use the offline guest in an NPC-only menu.
 // A locked, expired or conditionally hidden NPC is not an empty source.
-fn history_guest(master: &Value, quest: i64, phase: i64) -> bool {
+fn retired_combat(master: &Value, quest: i64, phase: i64) -> bool {
     historical::family(master, quest).is_some_and(|family| {
         matches!(family["tier"].as_str(), Some("T3" | "T4"))
             && list(family, "quests")
                 .any(|r| r["id"] == quest && list(r, "combat").any(|p| *p == phase))
-    }) && !list(master, "npcFollower").any(|r| r["questId"] == quest && r["questPhase"] == phase)
+    })
+}
+fn history_guest(master: &Value, quest: i64, phase: i64) -> bool {
+    retired_combat(master, quest, phase)
+        && !list(master, "npcFollower").any(|r| r["questId"] == quest && r["questPhase"] == phase)
 }
 
 #[cfg(test)]
