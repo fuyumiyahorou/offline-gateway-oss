@@ -91,6 +91,50 @@ fn master() -> Value {
     m
 }
 
+#[test]
+fn friend_auto_sale_tracks_new_instances_and_only_enabled_ranks() -> Result<()> {
+    let m = master();
+    let mut t = account::blank(&m, 1, "000000001", AT)?;
+    let mut c = BTreeMap::new();
+    let entries:Vec<_>=(1..=21).map(|i|json!({"gift_id":i,"category":if i==21{"code"}else{"unit"},"object_id":if i==21{1}else{i},"weight":1})).collect();
+    let catalog: summon_rules::Catalog = serde_json::from_value(
+        json!({"format":"","master_sha256":"","definition_sha256":"","chapter_policy_sha256":"","b_entries":[],"chapter_pools":{},"event_pools":{},"pools":[],"friend_profiles":[{"active_svt4_ids":[100300],"entries":entries}]}),
+    )?;
+    let req = fields(
+        json!({"num":21,"shopIdIndex":4,"gachaId":1,"gachaSubId":0,"ticketItemId":0,"storyAdjustIds":[],"selectBonusList":[]}),
+    );
+    for enabled in [false, true] {
+        if enabled {
+            account::edit(
+                &m,
+                &mut t,
+                "/userStatus/flagSet",
+                &fields(json!({"onFlagNumbers":[0,1,2,3,4,5,6,7,8]})),
+                AT,
+            )?;
+        }
+        let mut tickets = 0..21;
+        let result = friend_gacha::draw(&m, &catalog, &mut t, &mut c, &req, AT, &mut |_| {
+            tickets.next().context("roll")
+        })?;
+        for (i, r) in rows(&result, "gachaInfos")?.iter().enumerate() {
+            let sold = enabled && matches!(i,5..=7|10..=12|15..=17);
+            assert_eq!(r["sellQp"], i64::from(sold));
+        }
+    }
+    assert_eq!(rows(&t, "userSvt")?.len(), 31);
+    assert_eq!(rows(&t, "userCommandCode")?.len(), 2);
+    assert_eq!(t["userGame"][0]["qp"], 9);
+    account::edit(
+        &m,
+        &mut t,
+        "/userStatus/flagSet",
+        &fields(json!({"offFlagNumbers":[0,1,2,3,4,5,6,7,8]})),
+        AT,
+    )?;
+    assert_eq!(t["userGame"][0]["flag"], 0);
+    Ok(())
+}
 fn acquire(m: &Value) -> Result<Value> {
     let mut t = account::blank(m, 1, "000000001", AT)?;
     let mut counters = BTreeMap::new();
@@ -309,6 +353,23 @@ fn has(t: &Value, id: i64) -> bool {
 }
 
 #[test]
+fn sale_vacates_party_actor_but_keeps_equipment_and_guest() -> Result<()> {
+    let m = master();
+    let mut t = fixture(&m, &acquire(&m)?, 0)?;
+    t["userDeck"][0]["deckInfo"]["svts"][1]["userSvtId"] = json!(21);
+    let before = t.clone();
+    let f = fields(json!({"sellData":[{"id":21,"num":1},{"id":24,"num":1}],"sellCommandCode":[]}));
+    assert!(inventory::sell(&m, &mut t, &f, AT).is_err());
+    assert_eq!(t, before);
+    sell(&m, &mut t, 21)?;
+    let slots = &t["userDeck"][0]["deckInfo"]["svts"];
+    assert_eq!(slots[0]["userSvtId"], 0);
+    assert_eq!(slots[0]["userSvtEquipIds"], json!([0]));
+    assert_eq!(slots[1]["userSvtId"], 21);
+    assert!(has(&t, 26));
+    Ok(())
+}
+#[test]
 fn sale_detaches_only_selected_party_equipment_after_validation() -> Result<()> {
     let m = master();
     let mut t = fixture(&m, &acquire(&m)?, 0)?;
@@ -316,7 +377,7 @@ fn sale_detaches_only_selected_party_equipment_after_validation() -> Result<()> 
     first["svtEquipIds"] = json!([6]);
     t["userDeck"][0]["deckInfo"]["svts"][1]["userSvtEquipIds"] = json!([26]);
     let before = t.clone();
-    for blocked in [21, 29, 30, 43] {
+    for blocked in [24, 29, 30, 43] {
         let req = fields(
             json!({"sellData":[{"id":26,"num":1},{"id":blocked,"num":1}],"sellCommandCode":[]}),
         );
@@ -365,7 +426,7 @@ fn every_small_number_can_be_free_assigned_or_locked() -> Result<()> {
             );
             let mut sold = t.clone();
             let sale = sell(&m, &mut sold, id);
-            let sale_blocked = blocked && !matches!(index, 25..=27);
+            let sale_blocked = blocked && !matches!(index, 20..=22 | 25..=27);
             assert_eq!(sale.is_err(), sale_blocked, "sale {index} {id}: {sale:?}");
             assert_eq!(has(&sold, id), sale_blocked);
             let mut moved = t.clone();

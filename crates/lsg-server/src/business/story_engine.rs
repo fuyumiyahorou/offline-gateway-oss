@@ -618,7 +618,7 @@ impl Engine {
                 .collect(),
         );
         for (k,v) in json!({"battleId":0,"battleResult":1,"freeShopIds":[],"returnRarePriShopIds":[],"oldUserGame":t["userGame"],"oldUserQuest":t["userQuest"],"oldUserSvt":t["userSvt"],"oldUserSvtCollection":t["userSvtCollection"],"oldUserEquip":[],"phaseClearQp":0,"originalPhaseClearQp":0,"friendshipExpBase":0}).as_object().context("native narrative success")? {success[k]=v.clone();}
-        success["rewardInfos"]=json!(gifts.iter().filter(|g| !(domain=="servant" && g["type"]==8)).map(|g| json!({"type":g["type"],"objectId":g["objectId"],"num":g["num"],"userSvtId":0,"isNew":false,"isGetEffect":false,"limitCount":g["limitCount"],"isSkipSvtDetail":false,"overwriteTitleSprite":null})).collect::<Vec<_>>());
+        success["rewardInfos"]=json!(gifts.iter().filter(|g| !(domain=="servant" && g["type"]==8) && !boxed_card(g, &delivery)).map(|g| json!({"type":g["type"],"objectId":g["objectId"],"num":g["num"],"userSvtId":0,"isNew":false,"isGetEffect":false,"limitCount":g["limitCount"],"isSkipSvtDetail":false,"overwriteTitleSprite":null})).collect::<Vec<_>>());
         Ok((
             after,
             nxt,
@@ -971,4 +971,25 @@ pub(super) fn interlude_release(
     let mut body = json!({"version":"offline-main-interlude-permanent-navigation-v2-item-gates","war_id":war,"quest_id":q,"phase":p,"shop_id":offer["id"],"opening_right_owned":right,"predicate_value":right && observations.iter().all(|r| r["satisfied"]==true),"event_navigation_waived":observations.iter().any(|r| r["navigation_waived"]==true),"conditions":observations,"global_raid_state_created":false,"canonical_main_progress_modified":false});
     body["sha256"] = json!(digest(&lsg_crypto_codec::json_encode(&body)?));
     Ok(body)
+}
+
+// A present has no owned card ID until claimed. Replaying its detail with ID
+// zero can strand the client in its persisted terminal reward screen.
+fn boxed_card(gift: &Value, delivery: &Value) -> bool {
+    gift["type"] == 1
+        && delivery["grants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|grant| {
+                grant["row"]["giftType"] == 1 && grant["row"]["objectId"] == gift["objectId"]
+            })
+}
+
+#[test]
+fn pending_cards_are_shown_only_in_the_present_box() {
+    let delivery = json!({"grants":[{"row":{"giftType":1,"objectId":123}}]});
+    assert!(boxed_card(&json!({"type":1,"objectId":123}), &delivery));
+    assert!(!boxed_card(&json!({"type":2,"objectId":123}), &delivery));
+    assert!(!boxed_card(&json!({"type":1,"objectId":124}), &delivery));
 }

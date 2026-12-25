@@ -205,6 +205,24 @@ pub fn import(source: &Path, hot: &Path, cold: &Path) -> Result<Imported> {
     )?;
     hot_db.close().map_err(|(_, e)| e)?;
     cold_db.close().map_err(|(_, e)| e)?;
+    let hot_bytes = publish_pair(hot_tmp, cold_tmp, hot, cold, revision)?;
+    Ok(Imported {
+        revision,
+        hot_bytes,
+        cold_rows,
+        seconds: start.elapsed().as_secs_f64(),
+    })
+}
+/// Publish two closed SQLite snapshots without replacing any existing file.
+/// The completion marker is installed last, using the destination paths.
+pub fn publish_pair(
+    hot_tmp: tempfile::TempPath,
+    cold_tmp: tempfile::TempPath,
+    hot: &Path,
+    cold: &Path,
+    revision: i64,
+) -> Result<u64> {
+    let hot_parent = hot.parent().context("save directory")?;
     for path in [&hot_tmp, &cold_tmp] {
         std::fs::OpenOptions::new()
             .read(true)
@@ -238,12 +256,7 @@ pub fn import(source: &Path, hot: &Path, cold: &Path) -> Result<Imported> {
         .context("publish account completion marker")?;
     hot_guard.disable_cleanup(true);
     cold_guard.disable_cleanup(true);
-    Ok(Imported {
-        revision,
-        hot_bytes,
-        cold_rows,
-        seconds: start.elapsed().as_secs_f64(),
-    })
+    Ok(hot_bytes)
 }
 pub fn open_pair(hot: &Path, cold: &Path) -> Result<(Connection, Connection)> {
     let marker: Value =

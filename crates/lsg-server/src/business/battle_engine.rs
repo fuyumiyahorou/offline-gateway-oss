@@ -3461,7 +3461,7 @@ impl Engine {
         };
         self.runtime
             .phase_resource_proof(kind, q, p, number(fields, "enemySelect")?)?;
-        for name in ["itemId", "boostId", "campaignItemId", "restartWave"] {
+        for name in ["itemId", "boostId", "restartWave"] {
             ensure!(
                 number(fields, name)? == 0,
                 "unsupported native consumable or restart"
@@ -3703,7 +3703,10 @@ impl Engine {
             master,
             tables,
             &battle,
-            &array_field(fields, "useRewardAddItemIds")?,
+            &reward_items(
+                number(fields, "campaignItemId")?,
+                array_field(fields, "useRewardAddItemIds")?,
+            )?,
             at,
             self.boosted,
         )?;
@@ -4021,4 +4024,32 @@ pub fn action_evidence(report: &Value, battle: &Value) -> Result<Value> {
     Ok(
         json!({"version":"offline-native-teaching-action-v1","action":action,"commands":commands,"actor_namespace":"BattleCommandData.uniqueId","setup_unique_ids":known,"command_uid_is_not_assumed_to_be_actor_id":true,"command_log_may_be_truncated":true,"per_turn_hp_or_critical_rates_proven":false,"report_sha256":digest(&lsg_crypto_codec::json_encode(report)?)}),
     )
+}
+
+// Native clients can send a single bond item through the legacy selector.
+// Keep the identity, stock and non-stacking checks in battle_tea::freeze.
+fn reward_items(campaign: i64, mut items: Vec<Value>) -> Result<Vec<Value>> {
+    if campaign != 0 {
+        ensure!(campaign > 0, "invalid campaign item");
+        if items.is_empty() {
+            items.push(json!(campaign));
+        } else {
+            ensure!(
+                items.len() == 1 && items[0] == campaign,
+                "conflicting reward items"
+            );
+        }
+    }
+    Ok(items)
+}
+
+#[test]
+fn campaign_item_alias_never_stacks() -> Result<()> {
+    let one = vec![json!(7)];
+    assert_eq!(reward_items(7, vec![])?, one);
+    assert_eq!(reward_items(0, one.clone())?, one);
+    assert_eq!(reward_items(7, one.clone())?, one);
+    assert!(reward_items(8, one).is_err());
+    assert!(reward_items(-1, vec![]).is_err());
+    Ok(())
 }

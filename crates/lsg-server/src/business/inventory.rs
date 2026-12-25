@@ -298,6 +298,29 @@ fn detach_sale_equipment(master: &Value, tables: &mut Value, ids: &[i64]) -> Res
                 {
                     continue;
                 }
+                if let Some(sid) = slot["userSvtId"].as_i64().and_then(|id| gear.get(&id)) {
+                    ensure!(
+                        owned
+                            && definition(master, &json!(sid))?["type"] == 1
+                            && slot.get("svtId").is_none_or(|v| *v == 0 || *v == *sid),
+                        "invalid party actor"
+                    );
+                    slot["userSvtId"] = json!(0);
+                    for key in ["svtId", "userSvtEquipId", "equipTarget2SkillChange"] {
+                        if slot.get(key).is_some() {
+                            slot[key] = json!(0);
+                        }
+                    }
+                    for key in ["userSvtEquipIds", "svtEquipIds"] {
+                        if let Some(values) = slot.get_mut(key) {
+                            values
+                                .as_array_mut()
+                                .context("party equipment array")?
+                                .fill(json!(0));
+                        }
+                    }
+                    continue;
+                }
                 let Some(refs) = slot["userSvtEquipIds"].as_array() else {
                     continue;
                 };

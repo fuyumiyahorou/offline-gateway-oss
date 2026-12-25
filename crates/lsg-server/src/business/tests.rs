@@ -387,6 +387,20 @@ fn registration_retry_and_restart_reuse_one_identity() -> Result<()> {
     let scope = first["response"][0]["success"]["userId"].clone();
     let count = gateway.slots.len();
     let rev = revision(&gateway.slots[count - 1].hot)?;
+    let hot = config
+        .runtime
+        .saves
+        .join(format!("{}.sqlite", gateway.slots[count - 1].name));
+    let incoming = dir.path().join("incoming.sqlite");
+    gateway.slots[count - 1]
+        .hot
+        .backup("main", &incoming, None)?;
+    gateway.import_save(&hot, &incoming, || Ok(()))?;
+    assert!(
+        gateway
+            .import_save(&incoming, &incoming, || panic!("foreign file"))
+            .is_err()
+    );
     let second = gateway.execute("/account/regist", "idempotencyKey=registration-retry")?;
     assert_eq!(second["response"][0]["success"]["userId"], scope);
     assert_eq!(gateway.slots.len(), count);

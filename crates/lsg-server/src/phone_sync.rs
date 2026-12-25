@@ -19,7 +19,7 @@ pub(crate) struct Save {
     pub(crate) revision: i64,
 }
 
-fn inspect(path: &Path) -> Result<Save> {
+pub(crate) fn inspect(path: &Path) -> Result<Save> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     ensure!(
         db.query_row("pragma integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
@@ -259,24 +259,83 @@ pub fn upgrade_backup(config: &Config, base: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn sync_path(config: &Config, name: &str) -> Result<std::path::PathBuf> {
+    let fixed = name
+        .strip_prefix("slot-")
+        .is_some_and(|s| s.parse::<u32>().is_ok() && s.bytes().all(|b| b.is_ascii_digit()));
+    let dynamic = name
+        .strip_prefix("account-")
+        .is_some_and(|s| s.len() == 9 && s.bytes().all(|b| b.is_ascii_digit()));
+    ensure!(fixed || dynamic, "invalid slot name");
+    let expected = config.runtime.saves.join(format!("{name}.sqlite"));
+    let entries = if fixed {
+        config.business.slots.clone()
+    } else {
+        lsg_server::business::Gateway::published_slots(config)?
+    };
+    let item = entries
+        .into_iter()
+        .find(|s| s.hot == expected)
+        .context("unknown slot")?;
+    ensure!(
+        item.hot.is_file()
+            && !item.hot.is_symlink()
+            && item.cold.is_file()
+            && !item.cold.is_symlink(),
+        "incomplete save"
+    );
+    if dynamic {
+        let marker = item.hot.with_extension("complete.json");
+        ensure!(
+            marker.is_file() && !marker.is_symlink(),
+            "unpublished account"
+        );
+        lsg_store::open_pair(&item.hot, &item.cold)?;
+    }
+    Ok(item.hot)
+}
+
+#[test]
+fn sync_accepts_only_published_dynamic_accounts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut c = Config::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../config.example.toml")
+            .canonicalize()?,
+    )?;
+    c.runtime.saves = dir.path().join("saves");
+    c.runtime.audit = dir.path().join("audit");
+    fs::create_dir_all(&c.runtime.saves)?;
+    fs::create_dir_all(&c.runtime.audit)?;
+    let name = "account-000000004";
+    let hot = c.runtime.saves.join(format!("{name}.sqlite"));
+    let cold = c.runtime.audit.join(format!("{name}.sqlite"));
+    assert!(sync_path(&c, name).is_err());
+    lsg_store::create_account(
+        &hot,
+        &cold,
+        &serde_json::json!({"userGame":[{"userId":4}],"battle":[]}),
+    )?;
+    assert_eq!(sync_path(&c, name)?, hot);
+    for bad in [
+        "account-4",
+        "../account-000000004",
+        "slot-+1",
+        "account-000000005",
+    ] {
+        assert!(sync_path(&c, bad).is_err());
+    }
+    Ok(())
+}
 pub fn run(config: &Config, listen: bool) -> Result<()> {
     ensure!(config.business.enabled);
     let mut args = std::env::args().skip(3);
     let addr: SocketAddrV4 = args.next().context("address")?.parse()?;
     ensure!(addr.ip().is_private() || addr.ip().is_loopback());
     let name = args.next().context("slot")?;
-    let item = config
-        .business
-        .slots
-        .iter()
-        .find(|s| s.hot == config.runtime.saves.join(format!("{name}.sqlite")))
-        .context("unknown slot")?;
-    ensure!(
-        name.strip_prefix("slot-")
-            .is_some_and(|s| s.parse::<u32>().is_ok())
-    );
+    let hot = sync_path(config, &name)?;
     let slot = Slot {
-        hot: &item.hot,
+        hot: &hot,
         bookmarks: &config.runtime.bookmarks,
         name: &name,
     };
