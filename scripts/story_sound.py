@@ -1,10 +1,12 @@
 """Single-stream BYO HCA/ADX adapter. No source waveform is reused."""
 import hashlib
 import json
+import math
 import os
 import re
 import struct
 import subprocess
+from array import array
 from pathlib import Path
 import tempfile
 import wave
@@ -80,36 +82,98 @@ def crc16(data):
     return value
 
 
-def sample_count(audio):
-    """Accept only our non-looping, stereo HCA profile with valid checksums."""
-    if (len(audio) < 96 or audio[:16] != bytes.fromhex("4843410002000060666d74000200ac44")
-            or audio[24:28] != b"comp" or audio[40:44] != b"ciph"
-            or audio[44:46] not in (b"\0\0", b"\0\x38")
-            or audio[46:50] != b"pad\0"):
+def hca_details(audio):
+    """Validate our stereo HCA profile and return (samples, loop points or None)."""
+    if (len(audio) < 96 or audio[:6] != bytes.fromhex("484341000200")
+            or audio[8:16] != bytes.fromhex("666d74000200ac44")
+            or audio[24:28] != b"comp"):
+        raise ValueError("unsupported HCA format or cipher")
+    header = int.from_bytes(audio[6:8], "big")
+    looping = audio[40:44] == b"loop"
+    cipher_at = 56 if looping else 40
+    if (header < 96 or header > 4096 or header > len(audio)
+            or audio[cipher_at:cipher_at+4] != b"ciph"
+            or audio[cipher_at+4:cipher_at+6] not in (b"\0\0", b"\0\x38")
+            or audio[cipher_at+6:cipher_at+10] != b"pad\0"):
         raise ValueError("unsupported HCA format or cipher")
     frames, delay, padding = struct.unpack_from(">IHH", audio, 16)
     block = int.from_bytes(audio[28:30], "big")
     n = frames * 1024 - delay - padding
-    if (delay != 128 or padding >= 1024 or n <= 0 or block < 8
-            or len(audio) != 96 + frames * block
-            or crc16(audio[:96]) != 0
+    if (delay < 128 or padding >= 1024 or n <= 0 or block < 8
+            or len(audio) != header + frames * block
+            or crc16(audio[:header]) != 0
             or any(audio[i:i+2] != b"\xff\xff" or crc16(audio[i:i+block]) != 0
-                   for i in range(96, len(audio), block))):
+                   for i in range(header, len(audio), block))):
         raise ValueError("invalid HCA frame boundaries")
-    return n
+    loop = None
+    if looping:
+        first, last, before, after = struct.unpack_from(">IIHH", audio, 44)
+        start = first * 1024 + before - delay
+        end = (last + 1) * 1024 - after - delay
+        if not 0 <= start < end <= n:
+            raise ValueError("invalid HCA loop points")
+        loop = (start, end)
+    return n, loop
 
 
-def encode(data, *, hca_key=None):
+def sample_count(audio):
+    return hca_details(audio)[0]
+
+
+def add_wave_loop(path, start, end):
+    """Append a standard RIFF smpl chunk for the HCA encoder."""
+    with path.open("r+b") as handle:
+        handle.seek(0, 2)
+        handle.write(b"smpl" + struct.pack("<I", 60))
+        handle.write(struct.pack("<9I", 0, 0, 0, 60, 0, 0, 0, 1, 0))
+        handle.write(struct.pack("<6I", 0, 0, start, end, 0, 0))
+        size = handle.tell()
+        handle.seek(4)
+        handle.write(struct.pack("<I", size - 8))
+
+
+def unclipped_pcm(path):
+    with wave.open(str(path), "rb") as pcm:
+        while True:
+            data = pcm.readframes(65536)
+            if not data:
+                return
+            samples = array("h")
+            samples.frombytes(data)
+            if any(value in (-32768, 32767) for value in samples):
+                raise ValueError("input PCM clipped after gain adjustment")
+
+
+def encode(data, *, hca_key=None, input_gain=1.0, loop_start=None, loop_end=None):
+    if not isinstance(input_gain, (int, float)) or not math.isfinite(input_gain) or not 0 < input_gain <= 1:
+        raise ValueError("invalid input gain")
+    if (loop_start is None) != (loop_end is None):
+        raise ValueError("loop points must be supplied together")
+    if loop_start is not None and (not isinstance(loop_start, int) or isinstance(loop_start, bool)
+                                   or not isinstance(loop_end, int) or isinstance(loop_end, bool)
+                                   or not 0 <= loop_start < loop_end < 2**32):
+        raise ValueError("invalid loop points")
     encoder = Path(__file__).with_name("hca") / "bin/Release/net10.0/Encoder.dll"
     if not encoder.is_file():
         raise ValueError("build the HCA encoder with dotnet build scripts/hca -c Release")
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "input.wav"
         out = Path(tmp) / "output.hca"
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror",
-                        "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0",
-                        "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(wav)],
+        cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror",
+               "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0"]
+        if input_gain != 1.0:
+            cmd += ["-af", f"volume={input_gain:.8f}"]
+        cmd += ["-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(wav)]
+        subprocess.run(cmd,
                        input=data, check=True, timeout=30)
+        with wave.open(str(wav)) as pcm:
+            source_samples = pcm.getnframes()
+        if input_gain != 1.0:
+            unclipped_pcm(wav)
+        if loop_start is not None:
+            if loop_end > source_samples:
+                raise ValueError("loop end exceeds source samples")
+            add_wave_loop(wav, loop_start, loop_end)
         cmd = ["dotnet", str(encoder), str(wav), str(out)]
         if hca_key is not None:
             cmd.append("--encrypt-from-stdin")
@@ -121,11 +185,14 @@ def encode(data, *, hca_key=None):
         if process.returncode or process.stdout or process.stderr:
             raise ValueError("HCA encoder failed")
         audio = out.read_bytes()
-        if audio[44:46] != (b"\0\x38" if hca_key else b"\0\0"):
+        cipher_at = 56 if loop_start is not None else 40
+        if audio[cipher_at+4:cipher_at+6] != (b"\0\x38" if hca_key else b"\0\0"):
             raise ValueError("unexpected HCA cipher")
-        with wave.open(str(wav)) as pcm:
-            if sample_count(audio) != pcm.getnframes():
-                raise ValueError("HCA duration mismatch")
+        count, loop = hca_details(audio)
+        if (loop != ((loop_start, loop_end) if loop_start is not None else None)
+                or (loop is None and count != source_samples)
+                or (loop is not None and not loop_end <= count < loop_end + 1024)):
+            raise ValueError("HCA duration or loop mismatch")
         return audio
 
 
@@ -284,7 +351,37 @@ def compact(buf, start, size, used):
     del buf[new_end:old_end]
 
 
-def pack(codec, cue, sheet, data, *, hca_key=None, audio_codec="hca", acb_volume=1.0):
+def expand(buf, start, size, needed):
+    """Grow only the known blank AWB slot, retaining the two-entry CPK layout."""
+    if needed <= size:
+        return size
+    if needed > 64 * 1024 * 1024:
+        raise ValueError("audio exceeds supported CPK capacity")
+    sector = 2048
+    old_end = (start + size + sector - 1) // sector * sector
+    new_size = (needed + sector - 1) // sector * sector
+    new_end = (start + new_size + sector - 1) // sector * sector
+    if (start != 12288 or buf[:4] != b"CPK " or buf[2048:2052] != b"TOC "
+            or buf[old_end:old_end+4] != b"ETOC" or any(buf[start+32:old_end])):
+        raise ValueError("unsupported blank CPK slot expansion")
+
+    def field(pos, width, expected, value):
+        if int.from_bytes(buf[pos:pos+width], "big") != expected:
+            raise ValueError("unsupported CPK expansion field")
+        buf[pos:pos+width] = value.to_bytes(width, "big")
+
+    buf[old_end:old_end] = bytes(new_end - old_end)
+    for pos in (2167, 2171):
+        field(pos, 4, size, new_size)
+    for pos in (324, 332):
+        field(pos, 8, 2 * (6464 + size), 2 * (6464 + new_size))
+    field(284, 8, old_end - 4096, new_end - 4096)
+    field(308, 8, old_end, new_end)
+    return new_size
+
+
+def pack(codec, cue, sheet, data, *, hca_key=None, audio_codec="hca", acb_volume=1.0,
+         input_gain=1.0, loop_start=None, loop_end=None):
     # Provider supplies a local one-stream layout, with a zeroed AWB payload.
     # Only the end table may move. Refuse streams larger than the slot.
     buf, old, start, size, tables = codec.audio_layout()
@@ -292,19 +389,23 @@ def pack(codec, cue, sheet, data, *, hca_key=None, audio_codec="hca", acb_volume
     if any(buf[start+32:end]) or buf[start:start+4] != b"AFS2":
         raise ValueError("expected blank single-stream template")
     if audio_codec == "hca":
-        audio = encode(data, hca_key=hca_key)
-        count = sample_count(audio)
+        audio = encode(data, hca_key=hca_key, input_gain=input_gain,
+                       loop_start=loop_start, loop_end=loop_end)
+        count, loop = hca_details(audio)
+        if loop != ((loop_start, loop_end) if loop_start is not None else None):
+            raise ValueError("packed HCA loop mismatch")
         encode_type = 2
         subkey = hca_key.subkey if hca_key else 0
-    elif audio_codec == "adx" and hca_key is None:
+    elif audio_codec == "adx" and hca_key is None and input_gain == 1.0 and loop_start is None and loop_end is None:
         audio = encode_adx(data)
         count = adx_sample_count(audio)
         encode_type = 0
         subkey = 0
     else:
         raise ValueError("unsupported audio codec or key combination")
-    if not count or len(audio) > size-32:
-        raise ValueError("audio exceeds slot or is empty")
+    if not count:
+        raise ValueError("empty audio")
+    size = expand(buf, start, size, 32 + len(audio))
     header_pos, hash_pos = embedded_awb_fields(buf)
     buf[start+32:start+32+len(audio)] = audio
     if buf[start+4:start+22] != bytes.fromhex("01040200010000002000000000001a000000"):

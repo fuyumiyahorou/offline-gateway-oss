@@ -25,31 +25,35 @@ File.WriteAllBytes(args[1], hca);
 static void EncryptType56(byte[] hca, CriHcaKey key)
 {
     var data = hca.AsSpan();
+    var headerSize = data.Length >= 8 ? BinaryPrimitives.ReadUInt16BigEndian(data[6..8]) : 0;
+    var cipherOffset = data.Length >= 44 && data.Slice(40, 4).SequenceEqual("loop"u8) ? 56 : 40;
     if (data.Length < 96 || !data[..4].SequenceEqual("HCA\0"u8)
         || BinaryPrimitives.ReadUInt16BigEndian(data[4..6]) != 0x0200
-        || BinaryPrimitives.ReadUInt16BigEndian(data[6..8]) != 96
+        || headerSize < 96 || headerSize > 4096 || headerSize > data.Length
         || !data.Slice(8, 4).SequenceEqual("fmt\0"u8)
         || !data.Slice(24, 4).SequenceEqual("comp"u8)
-        || !data.Slice(40, 4).SequenceEqual("ciph"u8)
-        || BinaryPrimitives.ReadUInt16BigEndian(data[44..46]) != 0)
+        || headerSize < cipherOffset + 12
+        || !data.Slice(cipherOffset, 4).SequenceEqual("ciph"u8)
+        || !data.Slice(cipherOffset + 6, 4).SequenceEqual("pad\0"u8)
+        || BinaryPrimitives.ReadUInt16BigEndian(data.Slice(cipherOffset + 4, 2)) != 0)
         throw new InvalidDataException("unsupported HCA encoder output");
 
     var frameCount = BinaryPrimitives.ReadInt32BigEndian(data[16..20]);
     var frameSize = BinaryPrimitives.ReadUInt16BigEndian(data[28..30]);
-    if (frameCount <= 0 || frameSize < 8 || 96L + (long)frameCount * frameSize != data.Length)
+    if (frameCount <= 0 || frameSize < 8 || headerSize + (long)frameCount * frameSize != data.Length)
         throw new InvalidDataException("invalid HCA frame layout");
 
     var crc = new Crc16(0x8005);
-    if (crc.Compute(hca, 96) != 0)
+    if (crc.Compute(hca, headerSize) != 0)
         throw new InvalidDataException("invalid HCA header checksum");
-    BinaryPrimitives.WriteUInt16BigEndian(data[44..46], 56);
-    BinaryPrimitives.WriteUInt16BigEndian(data[94..96], crc.Compute(hca, 94));
-    if (crc.Compute(hca, 96) != 0)
+    BinaryPrimitives.WriteUInt16BigEndian(data.Slice(cipherOffset + 4, 2), 56);
+    BinaryPrimitives.WriteUInt16BigEndian(data.Slice(headerSize - 2, 2), crc.Compute(hca, headerSize - 2));
+    if (crc.Compute(hca, headerSize) != 0)
         throw new InvalidDataException("invalid encrypted HCA header checksum");
 
     for (var i = 0; i < frameCount; i++)
     {
-        var offset = 96 + i * frameSize;
+        var offset = headerSize + i * frameSize;
         var frame = data.Slice(offset, frameSize);
         var copy = frame.ToArray();
         if (crc.Compute(copy, frameSize) != 0 || copy[0] != 0xff || copy[1] != 0xff)

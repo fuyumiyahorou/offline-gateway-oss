@@ -45,6 +45,12 @@ pub(super) enum Cue {
         kind: Sound,
         cue: String,
         file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_gain: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loop_start: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loop_end: Option<u32>,
     },
 }
 #[derive(Serialize, Deserialize)]
@@ -149,7 +155,26 @@ impl Cue {
                 ensure!(valid_bgm(cue), "invalid stop cue");
                 lines.push(format!("[bgmStop {cue} 0.1]"));
             }
-            Self::Sound { kind, cue, .. } => {
+            Self::Sound {
+                kind,
+                cue,
+                input_gain,
+                loop_start,
+                loop_end,
+                ..
+            } => {
+                ensure!(
+                    input_gain.is_none_or(|gain| gain.is_finite() && gain > 0.0 && gain <= 1.0),
+                    "invalid audio input gain"
+                );
+                ensure!(
+                    match (loop_start, loop_end) {
+                        (None, None) => true,
+                        (Some(start), Some(end)) => start < end,
+                        _ => false,
+                    },
+                    "invalid audio loop points"
+                );
                 ensure!(
                     key(cue)
                         && match kind {

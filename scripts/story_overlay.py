@@ -142,7 +142,9 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                     require(re.fullmatch("BGM_EVENT_9[0-9]{2}" if bgm else "9[0-9]_[a-zA-Z0-9_-]{10}", cue), "reserved cue required")
                     sheet = cue if bgm else "SE_" + cue[:2]
                     path = ("Audio/Bgm/" if bgm else "Audio/") + sheet + ".cpk.bytes"
-                    item = (cue, sheet, local("assets/" + event["file"]))
+                    item = (cue, sheet, local("assets/" + event["file"]),
+                            event.get("input_gain", 1.0),
+                            event.get("loop_start"), event.get("loop_end"))
                     require(sounds.setdefault(path, item) == item, "duplicate sound slot")
                 if op not in ("back", "show"):
                     continue
@@ -179,8 +181,9 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
         hca_key = load_hca_key(hca_key_file) if audio_codec == "hca" else None
         for path, args in sounds.items():
             routes[path] = codec.name_hash(path)
-            result[path] = pack(codec, *args, hca_key=hca_key,
-                                audio_codec=audio_codec, acb_volume=acb_volume)
+            result[path] = pack(codec, *args[:3], hca_key=hca_key,
+                                audio_codec=audio_codec, acb_volume=acb_volume,
+                                input_gain=args[3], loop_start=args[4], loop_end=args[5])
     if images:
         from story_images import bundle
         for path, data in images.items():

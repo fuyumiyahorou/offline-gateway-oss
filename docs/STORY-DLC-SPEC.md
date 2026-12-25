@@ -465,8 +465,15 @@ BGM_EVENT_999 or a two-digit prefix 90 through 99 followed by an
 underscore and ten ASCII identifier characters for SE. Each SE prefix
 owns one sheet. Existing paths are rejected.
 
-The builder converts the input to stereo 44100 Hz HCA with loop metadata disabled
-and fills a private, fixed-capacity CPK with ACB metadata and one AWB
+The builder converts the input to stereo 44100 Hz HCA. A sound timeline event
+may specify `input_gain` in `(0, 1]` and paired `loop_start` / `loop_end`
+sample positions in the converted 44100 Hz stream. A gain below 1 is checked
+for full-scale PCM samples before encoding. Loop points are written to the
+HCA `loop` chunk; the encoder may omit audio after `loop_end`. The builder
+checks the recovered loop points and frame CRC16. Client loop playback still
+requires an isolated device test.
+
+The builder fills a private CPK with ACB metadata and one AWB
 stream. The local provider audio_layout() returns a bytearray with
 zeroed waveform space, the old 13-byte name, AWB start, AWB size and
 a map of absolute offsets. header and hash point to the embedded
@@ -474,8 +481,10 @@ a map of absolute offsets. header and hash point to the embedded
 locations for AcbVolume, WaveformTable and CueTable. name points to
 the cue name. The local template must match these fields and include
 the two same-stem .acb and .awb names. Shorter sheets are padded.
-Oversized streams are rejected. No encrypted input is accepted by this
-adapter. A private provider is required for packaging.
+Long streams expand the blank AWB slot up to 64 MiB. Only the supported
+two-entry CPK/TOC/ETOC layout is accepted; offsets, totals, embedded AWB
+header and checksum are updated and checked. No encrypted input is accepted
+by this adapter. A private provider is required for packaging.
 
 The compiler emits `[bgm BGM_EVENT_998 0.1]` and
 `[cueSe SE_98 98_switchtest]` for the demo. Only the latter command

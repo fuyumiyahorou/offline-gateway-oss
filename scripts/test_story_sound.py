@@ -6,7 +6,7 @@ import hashlib
 from io import BytesIO
 import io
 import json
-from math import log10, tau
+from math import log10, sin, tau
 from pathlib import Path
 import runpy
 import struct
@@ -140,6 +140,56 @@ class Blank:
 
 
 class SoundTests(unittest.TestCase):
+    def test_fictional_long_loop_expands_cpk(self):
+        # Generated signal and fictional key: exercise long stream, loop and gain together.
+        rate = 44100
+        frames = 15 * rate
+        source = b"".join(struct.pack("<hh", round(28000 * sin(tau * 220 * i / rate)),
+                                      round(28000 * sin(tau * 330 * i / rate)))
+                          for i in range(frames))
+        wav = BytesIO()
+        with wave.open(wav, "wb") as writer:
+            writer.setparams((2, 2, rate, 0, "NONE", ""))
+            writer.writeframes(source)
+        start, end = rate, 12 * rate
+        key = story_sound.HcaKey(0x0123456789ABCDEF)
+        cpk = story_sound.pack(Blank, "BGM_EVENT_998", "BGM_EVENT_998",
+                               wav.getvalue(), hca_key=key, input_gain=0.9,
+                               loop_start=start, loop_end=end)
+        audio = extract(cpk)  # Independent TOC/AWB row reader in this test module.
+        self.assertGreater(len(audio), Blank.audio_layout()[3] - 32)
+        count, points = story_sound.hca_details(audio)
+        self.assertEqual(points, (start, end))
+        self.assertTrue(end <= count < end + 1024)
+        header_size = int.from_bytes(audio[6:8], "big")
+        self.assertGreater(header_size, 96)
+        self.assertEqual(audio[40:44], b"loop")
+        self.assertEqual(audio[60:62], b"\0\x38")
+        first, last, before, after = struct.unpack_from(">IIHH", audio, 44)
+        delay = int.from_bytes(audio[20:22], "big")
+        self.assertEqual((first * 1024 + before - delay,
+                          (last + 1) * 1024 - after - delay), (start, end))
+        awb_end = 12288 + 32 + len(audio)
+        etoc = (awb_end + 2047) // 2048 * 2048
+        self.assertEqual(cpk[etoc:etoc+4], b"ETOC")
+        self.assertEqual(int.from_bytes(cpk[308:316], "big"), etoc)
+        self.assertEqual(int.from_bytes(cpk[284:292], "big"), etoc - 4096)
+        self.assertEqual(int.from_bytes(cpk[2167:2171], "big"), 32 + len(audio))
+        self.assertEqual(int.from_bytes(cpk[2171:2175], "big"), 32 + len(audio))
+        wave_pos, _ = story_sound.blob(cpk, 4096, "WaveformTable")
+        columns = story_sound.fields(cpk, wave_pos)
+        self.assertEqual(cpk[columns["LoopFlag"][0]], 1)
+        self.assertEqual(struct.unpack_from(">I", cpk, columns["NumSamples"][0])[0], count)
+        master = 0x0123456789ABCDEF
+        result = subprocess.run(["ffmpeg", "-v", "error", "-xerror",
+                                 "-hca_lowkey", str(master & 0xffffffff),
+                                 "-hca_highkey", str(master >> 32),
+                                 "-f", "hca", "-i", "pipe:0", "-f", "s16le", "pipe:1"],
+                                input=audio, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, "fictional loop HCA decode failed")
+        pcm = array("h", result.stdout)
+        self.assertEqual(sum(value in (-32768, 32767) for value in pcm), 0)
+
     def test_layout(self):
         buf = Blank.audio_layout()[0]
         volume_pos, _ = story_sound.fields(buf, 4096)["AcbVolume"]

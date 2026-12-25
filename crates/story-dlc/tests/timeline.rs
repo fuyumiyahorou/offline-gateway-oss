@@ -46,6 +46,46 @@ fn timed_media_and_explicit_line_breaks() -> anyhow::Result<()> {
 }
 
 #[test]
+fn external_sound_settings_roundtrip() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fixture(
+        root,
+        json!([{"op":"sound","kind":"bgm","at":0,"file":"click.wav",
+                "cue":"BGM_EVENT_998","input_gain":0.9,
+                "loop_start":44100,"loop_end":88200}]),
+    )?;
+    let pack = story_dlc::compile(root, &root.join("out"))?;
+    let story: serde_json::Value = serde_json::from_slice(&fs::read(pack.join("story.json"))?)?;
+    let event = &story["scenes"][0]["timeline"][0];
+    assert_eq!(event["input_gain"], json!(0.9));
+    assert_eq!(event["loop_start"], 44100);
+    assert_eq!(event["loop_end"], 88200);
+    assert!(
+        fs::read_to_string(pack.join("avg/0190080010.txt"))?.contains("[bgm BGM_EVENT_998 0.1]")
+    );
+    for (index, settings) in [
+        json!({"input_gain": 0.0}),
+        json!({"input_gain": 1.1}),
+        json!({"loop_start": 44100}),
+        json!({"loop_start": 88200, "loop_end": 44100}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut event = json!({"op":"sound","kind":"bgm","at":0,
+                               "file":"click.wav","cue":"BGM_EVENT_998"});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(settings.as_object().unwrap().clone());
+        fixture(root, json!([event]))?;
+        assert!(story_dlc::compile(root, &root.join(format!("invalid-{index}"))).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn unsafe_timeline_is_rejected() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
