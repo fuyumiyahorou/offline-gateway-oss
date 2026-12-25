@@ -248,6 +248,24 @@ impl Pack {
                     && let Some(lib) = &self.dlc
                 {
                     for (id, source) in lib.battle_sources() {
+                        let waves = lib.battle(id).context("missing encounter")?.waves.len();
+                        if table == "mstStage" && waves > 0 {
+                            let base = rows
+                                .iter()
+                                .find(|r| {
+                                    r["questId"] == i64::from(source)
+                                        && r["questPhase"] == 1
+                                        && r["wave"] == 1
+                                })
+                                .context("missing battle stage")?;
+                            for i in 1..=waves {
+                                let mut stage = base.clone();
+                                stage["questId"] = json!(id);
+                                stage["wave"] = json!(i);
+                                overlay.as_array_mut().context("stages")?.push(stage);
+                            }
+                            continue;
+                        }
                         for base in rows
                             .iter()
                             .filter(|row| row["questId"] == i64::from(source))
@@ -266,7 +284,9 @@ impl Pack {
                                 for key in
                                     ["classIds", "battleBgId", "battleBgType", "individuality"]
                                 {
-                                    phase[key] = base[key].clone();
+                                    if key != "classIds" || waves == 0 {
+                                        phase[key] = base[key].clone();
+                                    }
                                 }
                             }
                         }

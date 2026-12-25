@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 mod beacon;
+mod encounter;
+pub use encounter::{Battle, Enemy, Guest};
 mod runtime;
 mod timeline;
 pub use runtime::{Library, attach, mount, routes};
@@ -37,6 +39,8 @@ struct Story {
 #[serde(deny_unknown_fields)]
 struct Scene {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_title: Option<String>,
     spot_id: u32,
     quest_id: u32,
     script_id: u32,
@@ -56,16 +60,10 @@ struct Scene {
     #[serde(default)]
     require_flags: Flags,
     goto_scene: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    branches: Vec<Branch>,
     ending_id: Option<String>,
     battle_encounter: Option<Battle>,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Battle {
-    name: String,
-    hp: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_quest: Option<u32>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,6 +74,12 @@ struct Choice {
     set_flags: Flags,
     #[serde(default)]
     require_flags: Flags,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Branch {
+    require_flags: Flags,
+    goto_scene: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,7 +208,8 @@ fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
     let literal = |s: &str| -> Result<()> {
         ensure!(
             !s.trim().is_empty()
-                && !s.contains(['[', ']', '＠', '？'])
+                && !s.contains(['[', ']', '＠'])
+                && !s.starts_with('？')
                 && !s.chars().any(char::is_control),
             "unsafe AVG literal"
         );
@@ -345,6 +350,7 @@ impl Story {
                 s.id
             );
             if let Some(b) = &s.battle_encounter {
+                b.validate()?;
                 ensure!(
                     self.native.is_none() || matches!(b.source_quest, Some(1..=1_799_999_999)),
                     "native battle requires a source quest"
@@ -357,10 +363,26 @@ impl Story {
             if let Some(e) = &s.ending_id {
                 ensure!(key(e), "invalid ending");
             }
+            if let Some(title) = &s.display_title {
+                ensure!(
+                    !title.trim().is_empty()
+                        && title.chars().count() <= 40
+                        && !title.chars().any(char::is_control),
+                    "invalid scene title"
+                );
+            }
+            ensure!(
+                s.branches.is_empty() || s.goto_scene.is_some(),
+                "conditional branches require a default exit"
+            );
+            for branch in &s.branches {
+                ensure!(!branch.require_flags.is_empty(), "unconditional branch");
+            }
             for target in s
                 .goto_scene
                 .iter()
                 .chain(s.choices.iter().map(|c| &c.goto_scene))
+                .chain(s.branches.iter().map(|b| &b.goto_scene))
             {
                 self.scene(target)
                     .with_context(|| format!("unknown target {target}"))?;

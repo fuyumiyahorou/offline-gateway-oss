@@ -731,6 +731,22 @@ impl Gateway {
         }
         let mut dlc_menu = None;
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.clone()) {
+            if path == "/eventDeck/setup"
+                && let Ok(q) = u32::try_from(number(&fields, "questId")?)
+                && let Some(battle) = lib.battle(q).filter(|b| b.locked())
+            {
+                let slot = &self.slots[index];
+                let user = slot.identity.user_id;
+                let overlay = &self.pack.as_ref().context("missing DLC")?.native_rows;
+                let deck = dlc_battle::locked_event(&fields, q, battle, overlay)?;
+                ensure!(lib.active_battle(user, q)?, "inactive encounter");
+                return Ok(packet(
+                    "event_deck_setup",
+                    json!({}),
+                    json!({"userEventDeck":[{"userId":user,"eventId":0,"deckNo":q,"deckInfo":deck}]}),
+                    at,
+                ));
+            }
             if matches!(
                 path,
                 "/follower/list" | "/follower/recommendSupportList" | "/battle/setup"

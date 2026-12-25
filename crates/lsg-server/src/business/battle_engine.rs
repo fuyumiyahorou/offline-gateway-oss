@@ -3367,15 +3367,16 @@ impl Engine {
         counters: &mut BTreeMap<String, i64>,
         request: Setup<'_>,
     ) -> Result<BTreeMap<String, String>> {
-        self.setup_source(master, tables, counters, request, None)
+        self.setup_source(master, tables, counters, request, None, None)
     }
-    fn setup_source(
+    pub(super) fn setup_source(
         &self,
         master: &Value,
         tables: &mut Value,
         counters: &mut BTreeMap<String, i64>,
         request: Setup<'_>,
         chapter: Option<&parallel_replay::Chapter>,
+        locked: Option<(u32, &story_dlc::Battle)>,
     ) -> Result<BTreeMap<String, String>> {
         let replay = chapter.is_some();
         let Setup {
@@ -3543,7 +3544,30 @@ impl Engine {
         {
             chapter_party::require_owned_starting_row(deck)?;
         }
-        let fragment = if let Some(model) = extended {
+        let fragment = if let Some((id, encounter)) = locked {
+            ensure!(
+                extended.is_none()
+                    && main.is_none()
+                    && history.is_none()
+                    && event.is_none()
+                    && selection.is_none(),
+                "locked party needs ordinary source"
+            );
+            let equip = &deck["deckInfo"]["userEquipId"];
+            let mut fragment = json!({"userSvt":[],"myDeck":{"svts":[],"userEquipId":equip,"waveSvts":[]},"userEquipId":equip});
+            let fixed = dlc_battle::fixed(master, id, encounter)?;
+            battle_extended::attach_fixed(
+                master,
+                tables,
+                template,
+                &mut fragment,
+                at,
+                &self.pin,
+                fixed,
+                vec![],
+            )?;
+            fragment
+        } else if let Some(model) = extended {
             model.party(
                 master,
                 tables,
@@ -3640,6 +3664,14 @@ impl Engine {
                 .get("flag")
                 .unwrap_or(&entry["quest"]["flag"])
                 .clone();
+        }
+        if let Some((_, encounter)) = locked {
+            battle["questFlag"] = json!(285212704);
+            if !encounter.waves.is_empty() {
+                dlc_battle::waves(master, &mut battle, encounter)?;
+            }
+            tables["battle"] = json!([battle]);
+            return Ok(BTreeMap::new());
         }
         let (policy, draw, role_json) = if let Some(model) = main {
             let role = model.bind(&battle)?;

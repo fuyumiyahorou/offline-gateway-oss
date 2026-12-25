@@ -322,7 +322,12 @@ impl Progress {
             flags.extend(c.set_flags.clone());
             &c.goto_scene
         } else {
-            s.goto_scene.as_ref().context("no next scene")?
+            s.branches
+                .iter()
+                .find(|b| meets(&flags, &b.require_flags))
+                .map(|b| &b.goto_scene)
+                .or(s.goto_scene.as_ref())
+                .context("no next scene")?
         };
         ensure!(
             meets(&flags, &story.scene(target)?.require_flags),
@@ -376,9 +381,7 @@ impl Progress {
             && story.scenes[0].choices.is_empty()
             && !target.choices.is_empty()
         {
-            self.run
-                .first_branch
-                .get_or_insert_with(|| target.id.clone());
+            self.run.first_branch = Some(target.id.clone());
         }
         self.enter(target)
     }
@@ -463,4 +466,76 @@ async fn control(
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conditional_exit_and_checkpoint_restore_flags() -> Result<()> {
+        let story: Story = serde_json::from_value(json!({
+            "pack_id":"tower","version":"1","title":"Tower","war_id":1800000000,
+            "rewind_id":1800000001,
+            "scenes":[
+                {"id":"intro","spot_id":1800000010,"quest_id":1800000011,"script_id":1800000012,"dialogue":["Start"],"goto_scene":"fork"},
+                {"id":"fork","spot_id":1800000020,"quest_id":1800000021,"script_id":1800000022,"dialogue":["Choose"],"choices":[
+                    {"label":"East","goto_scene":"gate","set_flags":{"key":1}},
+                    {"label":"West","goto_scene":"gate"}]},
+                {"id":"gate","spot_id":1800000030,"quest_id":1800000031,"script_id":1800000032,"dialogue":["Gate"],"goto_scene":"low","branches":[{"require_flags":{"key":1},"goto_scene":"high"}]},
+                {"id":"high","spot_id":1800000040,"quest_id":1800000041,"script_id":1800000042,"dialogue":["High"],"ending_id":"high_end"},
+                {"id":"low","spot_id":1800000050,"quest_id":1800000051,"script_id":1800000052,"dialogue":["Low"],"ending_id":"low_end"}
+            ]
+        }))?;
+        let mut progress = Progress::default();
+        progress.enter(&story.scenes[0])?;
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(0),
+                action: Action::Advance,
+            },
+        )?;
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(1),
+                action: Action::Choose { index: 0 },
+            },
+        )?;
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(2),
+                action: Action::Advance,
+            },
+        )?;
+        assert_eq!(progress.run.scene, "high");
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(3),
+                action: Action::Load {
+                    slot: "auto-fork".into(),
+                },
+            },
+        )?;
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(4),
+                action: Action::Choose { index: 1 },
+            },
+        )?;
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(5),
+                action: Action::Advance,
+            },
+        )?;
+        assert_eq!(progress.run.scene, "low");
+        assert!(!progress.run.flags.contains_key("key"));
+        Ok(())
+    }
 }

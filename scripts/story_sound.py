@@ -144,9 +144,17 @@ def unclipped_pcm(path):
                 raise ValueError("input PCM clipped after gain adjustment")
 
 
-def encode(data, *, hca_key=None, input_gain=1.0, loop_start=None, loop_end=None):
-    if not isinstance(input_gain, (int, float)) or not math.isfinite(input_gain) or not 0 < input_gain <= 1:
+def input_level(linear, gain_db=0.0):
+    """Combine a per-cue linear multiplier with optional global attenuation."""
+    if not isinstance(gain_db, (int, float)) or not math.isfinite(gain_db) or not -96 <= gain_db <= 0:
+        raise ValueError("gain in dB must be finite and between -96 and 0")
+    if not isinstance(linear, (int, float)) or not math.isfinite(linear) or not 0 < linear <= 1:
         raise ValueError("invalid input gain")
+    return linear * 10 ** (gain_db / 20)
+
+
+def encode(data, *, hca_key=None, input_gain=1.0, loop_start=None, loop_end=None):
+    input_gain = input_level(input_gain)
     if (loop_start is None) != (loop_end is None):
         raise ValueError("loop points must be supplied together")
     if loop_start is not None and (not isinstance(loop_start, int) or isinstance(loop_start, bool)

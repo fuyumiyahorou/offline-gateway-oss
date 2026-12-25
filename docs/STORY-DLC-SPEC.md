@@ -88,6 +88,16 @@ persisted in the DLC store. /battle/result validates the battle identity
 and action record. Victory advances the graph. Defeat and retreat release
 the encounter without advancing. No base reward settlement runs.
 
+For a fixed story party, set `party_mode` to `locked_npc_only` and list one
+to six `npcs` with unique slots 1 through 6. Give each guest a servant ID,
+level, ascension, HP, ATK, three skill IDs and levels, and NP ID and level;
+`equip` is optional. At least one guest occupies a front slot. Optional
+`waves` replace source enemies with one to ten waves of one to three catalog
+enemies each. The projection declares zero owned servants and the exact
+party size, fixes the NPC followers, and marks the phase NPC only. The
+gateway rejects owned servant IDs in every slot of `/eventDeck/setup` and
+rejects owned party material in `/battle/setup` before constructing combat.
+
 The native account key is the decimal local user ID. Bind a web control
 token to that same ID only for authorized local control. Branch preflight
 initializes the checkpoint. A valid /battle/scenario commits one transition.
@@ -165,7 +175,10 @@ scene assignments run first and choice assignments second. The destination
 guard sees both. A rejected transition commits nothing. Endings apply their
 own assignments immediately. Boolean and signed 64-bit integer assignments
 support route markers and affinity. Adapters should split conditional logic
-into guarded choices and ensure at least one reachable exit in each state.
+into guarded choices or ordered `branches` on a `goto_scene`. Each branch
+has `require_flags` and `goto_scene`; the first matching branch wins, and
+the ordinary `goto_scene` is the fallback. Ensure at least one reachable
+exit in each state.
 Unreachable paths and deliberate loops are allowed.
 
 To design a new adapter, collect a shallow directory tree, a file extension
@@ -471,7 +484,10 @@ sample positions in the converted 44100 Hz stream. A gain below 1 is checked
 for full-scale PCM samples before encoding. Loop points are written to the
 HCA `loop` chunk; the encoder may omit audio after `loop_end`. The builder
 checks the recovered loop points and frame CRC16. Client loop playback still
-requires an isolated device test.
+requires an isolated device test. The overlay command accepts
+`--bgm-gain-db` from -96 through 0. Its default is 0. It multiplies each
+external BGM's `input_gain` by the corresponding decibel ratio before HCA
+encoding; SE gain is unchanged.
 
 The builder fills a private CPK with ACB metadata and one AWB
 stream. The local provider audio_layout() returns a bytearray with

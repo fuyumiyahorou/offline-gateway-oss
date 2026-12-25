@@ -110,7 +110,10 @@ def scripts(codec, base, additions):
 
 
 def build(codec, output, packs, banners, *, experimental_audio=False,
-          hca_key_file=None, audio_codec="hca", acb_volume=1.0):
+          hca_key_file=None, audio_codec="hca", acb_volume=1.0, bgm_gain_db=0.0):
+    from story_sound import input_level
+    input_level(1.0, bgm_gain_db)
+    require(bgm_gain_db == 0 or audio_codec == "hca", "BGM attenuation requires HCA")
     from PIL import Image
     tiles, additions, pins = {}, {}, {}
     images, routes, sounds = {}, {}, {}
@@ -143,7 +146,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                     sheet = cue if bgm else "SE_" + cue[:2]
                     path = ("Audio/Bgm/" if bgm else "Audio/") + sheet + ".cpk.bytes"
                     item = (cue, sheet, local("assets/" + event["file"]),
-                            event.get("input_gain", 1.0),
+                            input_level(event.get("input_gain", 1.0), bgm_gain_db if bgm else 0.0),
                             event.get("loop_start"), event.get("loop_end"))
                     require(sounds.setdefault(path, item) == item, "duplicate sound slot")
                 if op not in ("back", "show"):
@@ -216,8 +219,10 @@ if __name__ == "__main__":
                         help="use HCA or the standard, keyless ADX v3 diagnostic codec")
     parser.add_argument("--acb-volume", type=float, default=1.0,
                         help="diagnostic ACB gain in (0, 1]; ADX may need a low value")
+    parser.add_argument("--bgm-gain-db", type=float, default=0.0,
+                        help="external HCA music attenuation in dB, -96 to 0 (default 0)")
     args = parser.parse_args()
     import story_resource_provider
     build(story_resource_provider, args.output, args.packs, dict(args.banner),
           experimental_audio=args.experimental_audio, hca_key_file=args.hca_key_file,
-          audio_codec=args.audio_codec, acb_volume=args.acb_volume)
+          audio_codec=args.audio_codec, acb_volume=args.acb_volume, bgm_gain_db=args.bgm_gain_db)

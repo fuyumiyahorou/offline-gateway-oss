@@ -213,7 +213,7 @@ pub fn repair_display(name: &str, rows: &mut Value, war: &Value) -> Result<()> {
 pub(super) struct Pack {
     pub(super) dlc: Option<Arc<story_dlc::Library>>,
     pub(crate) assets: Option<Arc<crate::dlc_assets::Assets>>,
-    native_rows: Value,
+    pub(super) native_rows: Value,
     pub(super) history: Option<Value>,
     layer: Option<Arc<projection::Layer>>,
     db: Shared,
@@ -859,8 +859,24 @@ impl Gateway {
         let t = &slot.tables;
         if path == "/battle/setup"
             && let Some(lib) = &p.dlc
-            && lib.contains(u32::try_from(number(&f, "questId")?)?)
+            && let Ok(q) = u32::try_from(number(&f, "questId")?)
+            && lib.contains(q)
         {
+            if lib.battle(q).is_some_and(story_dlc::Battle::locked) {
+                let mut phases = p.group(
+                    "mstQuestPhase",
+                    [i64::from(lib.source(q).context("source quest")?)],
+                )?;
+                phases.as_array_mut().context("source phase")?.extend(
+                    rows(&p.native_rows, "mstQuestPhase")?
+                        .iter()
+                        .filter(|r| r["questId"] == q)
+                        .cloned(),
+                );
+                return Ok(
+                    json!({"_canonical":true,"mstQuestPhase":phases,"npcFollower":p.native_rows["npcFollower"],"npcSvtFollower":p.native_rows["npcSvtFollower"],"npcSvtEquip":p.native_rows.get("npcSvtEquip").cloned().unwrap_or(json!([]))}),
+                );
+            }
             return Ok(json!({"_canonical":true}));
         }
         let quest = if path == "/battle/setup" {

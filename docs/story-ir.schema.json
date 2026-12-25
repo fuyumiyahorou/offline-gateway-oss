@@ -35,6 +35,12 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,64}$"
           },
+          "display_title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "pattern": "\\S"
+          },
           "spot_id": {
             "type": "integer",
             "minimum": 1800000000,
@@ -156,6 +162,24 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,64}$"
           },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["require_flags", "goto_scene"],
+              "properties": {
+                "require_flags": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "additionalProperties": {
+                    "$ref": "#/properties/scenes/items/properties/set_flags/additionalProperties"
+                  }
+                },
+                "goto_scene": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}
+              }
+            }
+          },
           "ending_id": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,64}$"
@@ -176,8 +200,60 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 65535
+              },
+              "party_mode": {"const": "locked_npc_only"},
+              "npcs": {
+                "type": "array", "minItems": 1, "maxItems": 6,
+                "items": {
+                  "type": "object", "additionalProperties": false,
+                  "required": ["slot", "svt_id", "level", "ascension", "hp", "atk", "skill_ids", "skill_levels", "np_id", "np_level"],
+                  "properties": {
+                    "slot": {"type": "integer", "minimum": 1, "maximum": 6},
+                    "svt_id": {"type": "integer", "minimum": 1},
+                    "level": {"type": "integer", "minimum": 1, "maximum": 120},
+                    "ascension": {"type": "integer", "minimum": 0, "maximum": 4},
+                    "hp": {"type": "integer", "minimum": 1},
+                    "atk": {"type": "integer", "minimum": 0},
+                    "skill_ids": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0}},
+                    "skill_levels": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0, "maximum": 10}},
+                    "np_id": {"type": "integer", "minimum": 1},
+                    "np_level": {"type": "integer", "minimum": 1, "maximum": 5},
+                    "equip": {
+                      "type": "object", "additionalProperties": false,
+                      "required": ["svt_id", "level", "ascension"],
+                      "properties": {
+                        "svt_id": {"type": "integer", "minimum": 1},
+                        "level": {"type": "integer", "minimum": 1, "maximum": 100},
+                        "ascension": {"type": "integer", "minimum": 0, "maximum": 4}
+                      }
+                    }
+                  }
+                }
+              },
+              "waves": {
+                "type": "array", "maxItems": 10,
+                "items": {
+                  "type": "array", "minItems": 1, "maxItems": 3,
+                  "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["svt_id", "level", "hp", "atk", "class_id", "skill_ids", "skill_levels", "np_id", "np_level", "ai_id"],
+                    "properties": {
+                      "svt_id": {"type": "integer", "minimum": 1},
+                      "level": {"type": "integer", "minimum": 1, "maximum": 255},
+                      "hp": {"type": "integer", "minimum": 1},
+                      "atk": {"type": "integer", "minimum": 0},
+                      "class_id": {"type": "integer", "minimum": 1},
+                      "skill_ids": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0}},
+                      "skill_levels": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0, "maximum": 10}},
+                      "np_id": {"type": "integer", "minimum": 0},
+                      "np_level": {"type": "integer", "minimum": 0, "maximum": 5},
+                      "ai_id": {"type": "integer", "minimum": 1}
+                    }
+                  }
+                }
               }
             },
+            "dependentRequired": {"party_mode": ["npcs"], "npcs": ["party_mode"], "waves": ["party_mode"]},
             "required": [
               "name",
               "hp"
@@ -428,6 +504,7 @@
           }
         ],
         "dependentRequired": {
+          "branches": ["goto_scene"],
           "battle_encounter": [
             "goto_scene"
           ]

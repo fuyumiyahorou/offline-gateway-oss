@@ -36,7 +36,7 @@ impl Library {
     }
     pub fn pin(&self) -> Result<String> {
         Ok(hash(&serde_json::to_vec(&(
-            "native-2",
+            "native-3",
             self.packs.values().map(|p| &p.manifest).collect::<Vec<_>>(),
         ))?))
     }
@@ -63,11 +63,17 @@ impl Library {
                 .enumerate()
             {
                 let rewind = Some(q) == story.rewind_id;
-                let combat = !rewind && s.battle_encounter.is_some();
+                let battle = s.battle_encounter.as_ref().filter(|_| !rewind);
+                let combat = battle.is_some();
+                let locked = battle.is_some_and(Battle::locked);
+                let classes: Set<_> = battle
+                    .into_iter()
+                    .flat_map(|b| b.waves.iter().flatten().map(|e| e.class_id))
+                    .collect();
                 if !rewind {
                     add(
                         "mstSpot",
-                        json!({"id":s.spot_id,"warId":war,"mapId":war,"name":s.id,"activeCondType":1,"activeTargetId":0,"activeTargetValue":0,"closedMessage":"","dispCondType1":1,"dispCondType2":1,"dispTargetId1":0,"dispTargetId2":0,"dispTargetValue1":0,"dispTargetValue2":0,"flag":0,"imageId":0,"imageOfsX":0,"imageOfsY":0,"joinSpotIds":[],"nameOfsX":0,"nameOfsY":0,"nextOfsX":0,"nextOfsY":0,"questOfsX":0,"questOfsY":0,"script":{},"x":0,"y":0}),
+                        json!({"id":s.spot_id,"warId":war,"mapId":war,"name":s.display_title.as_deref().unwrap_or(&s.id),"activeCondType":1,"activeTargetId":0,"activeTargetValue":0,"closedMessage":"","dispCondType1":1,"dispCondType2":1,"dispTargetId1":0,"dispTargetId2":0,"dispTargetValue1":0,"dispTargetValue2":0,"flag":0,"imageId":0,"imageOfsX":0,"imageOfsY":0,"joinSpotIds":[],"nameOfsX":0,"nameOfsY":0,"nextOfsX":0,"nextOfsY":0,"questOfsX":0,"questOfsY":0,"script":{},"x":0,"y":0}),
                     );
                 }
                 let script = story
@@ -76,19 +82,24 @@ impl Library {
                     .map_or(if rewind { q } else { s.script_id }, |native| {
                         native.script_base + index as u32
                     });
-                let label = if rewind { "Rewind checkpoint" } else { &s.id };
+                let label = if rewind {
+                    "Rewind checkpoint"
+                } else {
+                    s.display_title.as_deref().unwrap_or(&s.id)
+                };
                 add(
                     "mstQuest",
                     json!({"id":q,"spotId":s.spot_id,"name":label,"type":5,"flag":if combat {0}else{2},"priority":999999-index as i64,"actConsume":0,"afterActionVals":[],"afterClear":3,"bannerId":0,"bannerType":0,"beforeActionVals":[],"chaldeaGateCategory":1,"chapterId":0,"chapterSubId":0,"chapterSubStr":"","charaIconId":0,"closedAt":2147483647,"consumeType":1,"displayHours":0,"forceOperation":0,"giftIconId":0,"giftId":0,"hasStartAction":1,"iconId":0,"intervalHours":0,"nameRuby":"","noticeAt":1,"openedAt":1,"recommendLv":"1","scriptQuestId":script}),
                 );
                 add(
                     "mstQuestPhase",
-                    json!({"questId":q,"phase":1,"battleBgId":20600,"battleBgType":0,"classIds":if combat {vec![5]}else{vec![]},"friendshipExp":0,"giftId":0,"individuality":[],"isNpcOnly":false,"playerExp":0,"questSelect":null,"script":{}}),
+                    json!({"questId":q,"phase":1,"battleBgId":20600,"battleBgType":0,"classIds":if !classes.is_empty(){classes.into_iter().collect()}else if combat {vec![5]}else{vec![]},"friendshipExp":0,"giftId":0,"individuality":[],"isNpcOnly":locked,"playerExp":0,"questSelect":null,"script":if locked {json!({"useEventDeckNo":q})}else{json!({})}}),
                 );
                 // Only unambiguous predecessors can be represented by a static clear gate.
                 let mut parents = story.scenes.iter().filter(|x| {
                     x.goto_scene.as_ref() == Some(&s.id)
                         || x.choices.iter().any(|c| c.goto_scene == s.id)
+                        || x.branches.iter().any(|b| b.goto_scene == s.id)
                 });
                 // Native clients evaluate clear gates locally. Project the current
                 // scene as a virtual clear at its collision-checked script ID.
@@ -106,6 +117,14 @@ impl Library {
                         "mstQuestRelease",
                         json!({"questId":q,"type":1,"targetId":parent.quest_id,"value":0,"openLimit":0,"imagePriority":0,"closedMessageId":0}),
                     );
+                }
+            }
+        }
+        let mut next_guest = 1_900_000_000;
+        for pack in self.packs.values() {
+            for scene in &pack.story.scenes {
+                if let Some(battle) = &scene.battle_encounter {
+                    battle.project(&mut out, scene.quest_id, scene.spot_id, &mut next_guest)?;
                 }
             }
         }
@@ -196,15 +215,17 @@ impl Library {
 }
 
 impl Library {
-    pub fn source(&self, q: u32) -> Option<u32> {
+    pub fn battle(&self, q: u32) -> Option<&Battle> {
         self.owner(q)?
             .story
             .scenes
             .iter()
             .find(|s| s.quest_id == q)?
             .battle_encounter
-            .as_ref()?
-            .source_quest
+            .as_ref()
+    }
+    pub fn source(&self, q: u32) -> Option<u32> {
+        self.battle(q)?.source_quest
     }
     pub fn battle_sources(&self) -> Vec<(u32, u32)> {
         self.packs
@@ -212,6 +233,13 @@ impl Library {
             .flat_map(|p| p.story.scenes.iter())
             .filter_map(|s| Some((s.quest_id, s.battle_encounter.as_ref()?.source_quest?)))
             .collect()
+    }
+    pub fn active_battle(&self, user: u64, q: u32) -> Result<bool> {
+        let pack = self.owner(q).context("unknown encounter")?;
+        let state = transact(self, &user.to_string(), pack, |_| Ok(()))?;
+        Ok(pack.story.scenes.iter().any(|s| {
+            s.quest_id == q && s.battle_encounter.is_some() && state["run"]["scene"] == s.id
+        }))
     }
     pub fn start_battle(
         &self,

@@ -190,6 +190,15 @@ class SoundTests(unittest.TestCase):
         pcm = array("h", result.stdout)
         self.assertEqual(sum(value in (-32768, 32767) for value in pcm), 0)
 
+    def test_bgm_attenuation(self):
+        self.assertEqual(story_sound.input_level(0.9), 0.9)
+        for db in (-96, -20, -8, -6, 0):
+            scale = story_sound.input_level(0.9, db)
+            self.assertAlmostEqual(20 * log10(scale / 0.9), db)
+        for db in (0.1, -97, float("nan"), float("inf"), "0"):
+            with self.assertRaises(ValueError):
+                story_sound.input_level(1, db)
+
     def test_layout(self):
         buf = Blank.audio_layout()[0]
         volume_pos, _ = story_sound.fields(buf, 4096)["AcbVolume"]

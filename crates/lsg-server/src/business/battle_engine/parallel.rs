@@ -393,7 +393,7 @@ impl Engine {
                 meta = Some(if Self::teaching_key(q, number(&fields, "questPhase")?) {
                     self.setup_teaching(master, &mut t, &mut c, &mut s, setup)?
                 } else {
-                    self.setup_source(master, &mut t, &mut c, setup, Some(model))?
+                    self.setup_source(master, &mut t, &mut c, setup, Some(model), None)?
                 });
                 Ok((t, c, s, json!({}), json!({"engine":"rust-source-battle"})))
             },

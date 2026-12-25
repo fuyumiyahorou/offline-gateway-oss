@@ -5,8 +5,8 @@ pub(super) mod mixed;
 pub const ROUTES: &[&str] = &["/eventDeck/setup"];
 pub(super) struct Request {
     pub key: (i64, i64),
-    event: i64,
-    deck: Value,
+    pub(super) event: i64,
+    pub(super) deck: Value,
 }
 struct Decoder<'a> {
     bytes: &'a [u8],
