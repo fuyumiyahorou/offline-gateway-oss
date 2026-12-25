@@ -1,14 +1,18 @@
 """Offline-only HCA calibration gate. Never open an audio device."""
 from array import array
 from cmath import exp
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import BytesIO
+import io
+import json
 from math import log10, tau
 from pathlib import Path
 import runpy
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 import wave
 
@@ -104,7 +108,7 @@ class Blank:
                          (324, 2*(6464+size)), (332, 2*(6464+size))]:
             struct.pack_into(">Q", buf, pos, val)
         buf[start:start+22] = bytes.fromhex("4146533201040200010000002000000000001a000000")
-        def table(pos, columns):
+        def table(pos, columns, table_size):
             names = bytearray()
             row = 24 + 5*len(columns)
             values = bytearray()
@@ -112,26 +116,34 @@ class Blank:
                 struct.pack_into(">BI", buf, pos+32+i*5, kind, len(names))
                 names.extend(key.encode() + b"\0")
                 values.extend(struct.pack({80: ">B", 82: ">H", 84: ">I", 88: ">f", 91: ">Q"}[kind], value))
-            struct.pack_into(">4sIHHIIIHHI", buf, pos, b"@UTF", 6456 if pos == 4096 else 248,
+            struct.pack_into(">4sIHHIIIHHI", buf, pos, b"@UTF", table_size,
                              1, row, row+len(values), 248, 0, len(columns), len(values), 1)
             offset = pos+8+row
             buf[offset:offset+len(values+names)] = values+names
 
         table(4096, [("AcbVolume", 88, 1.), ("WaveformTable", 91, 256),
-                     ("CueTable", 91, (256 << 32) + 256)])
+                     ("CueTable", 91, (256 << 32) + 256),
+                     ("StreamAwbAfs2Header", 91, (512 << 32) + 284),
+                     ("StreamAwbHash", 91, (1024 << 32) + 272),
+                     ("SeqCommandTable", 91, (1792 << 32) + 284)], 6456)
         table(4352, [("MemoryAwbId", 82, 65535), ("EncodeType", 80, 2),
                      ("Streaming", 80, 1), ("NumChannels", 80, 2), ("LoopFlag", 80, 2),
                      ("SamplingRate", 82, 44100), ("NumSamples", 84, 0),
-                     ("ExtensionData", 82, 0), ("StreamAwbPortNo", 82, 0), ("StreamAwbId", 82, 0)])
-        table(4608, [("Length", 84, 0)])
-        buf[5500:5513] = b"template_name"
-        return buf, b"template_name", start, size, dict(header=5200, hash=5300, name=5500)
+                     ("ExtensionData", 82, 0), ("StreamAwbPortNo", 82, 0), ("StreamAwbId", 82, 0)], 248)
+        table(4608, [("Length", 84, 0)], 248)
+        table(4864, [("Header", 91, 28)], 276)
+        table(5376, [("Hash", 91, 16)], 264)
+        table(6144, [("Command", 91, 19)], 284)
+        buf[6400:6419] = bytes.fromhex("00410400000000005702003c006f0400002710")
+        buf[5800:5813] = b"template_name"
+        return buf, b"template_name", start, size, dict(header=5200, hash=5300, name=5800)
 
 
 class SoundTests(unittest.TestCase):
     def test_layout(self):
         buf = Blank.audio_layout()[0]
-        struct.pack_into(">f", buf, 4143, .5)
+        volume_pos, _ = story_sound.fields(buf, 4096)["AcbVolume"]
+        struct.pack_into(">f", buf, volume_pos, .5)
         with self.assertRaisesRegex(ValueError, "unity"):
             story_sound.update_acb(buf, 1)
 
@@ -150,19 +162,149 @@ class SoundTests(unittest.TestCase):
                 cpk = story_sound.pack(Blank, cue, sheet, buf.getvalue())
                 packed = extract(cpk)
                 self.assertEqual(direct, packed)
-                self.assertEqual(struct.unpack_from(">f", cpk, 4143)[0], 1.0)
-                self.assertEqual(cpk[5200:5228], cpk[12288:12316])
+                seq_pos, _ = story_sound.blob(cpk, 4096, "SeqCommandTable")
+                cmd_pos, cmd_size = story_sound.blob(cpk, seq_pos, "Command")
+                self.assertEqual((cmd_size, cpk[cmd_pos:cmd_pos+cmd_size]),
+                                 (19, bytes.fromhex("00410400000000005702003c006f0400002710")))
+                root = story_sound.fields(cpk, 4096)
+                volume_pos, _ = root["AcbVolume"]
+                self.assertEqual(struct.unpack_from(">f", cpk, volume_pos)[0], 1.0)
+                header_pos, hash_pos = story_sound.embedded_awb_fields(cpk)
+                self.assertEqual((header_pos, hash_pos), (5120, 5632))
+                self.assertEqual(cpk[header_pos:header_pos+28], cpk[12288:12316])
                 awb = cpk[12288:12288+32+len(packed)]
-                self.assertEqual(cpk[5300:5316], hashlib.md5(awb, usedforsecurity=False).digest())
-                self.assertEqual(cpk[4436:4442], bytes.fromhex("02010201ac44"))
-                self.assertEqual(struct.unpack_from(">IH", cpk, 4442), (len(source)//4, 65535))
-                self.assertEqual(struct.unpack_from(">I", cpk, 4645)[0], len(source)*1000//176400)
+                self.assertEqual(cpk[hash_pos:hash_pos+16], hashlib.md5(awb, usedforsecurity=False).digest())
+                self.assertNotEqual(cpk[5200:5228], cpk[12288:12316])
+                self.assertNotEqual(cpk[5300:5316], hashlib.md5(awb, usedforsecurity=False).digest())
+                wave_pos, _ = story_sound.blob(cpk, 4096, "WaveformTable")
+                wave_fields = story_sound.fields(cpk, wave_pos)
+                self.assertEqual(cpk[wave_fields["EncodeType"][0]], 2)
+                self.assertEqual(struct.unpack_from(">I", cpk, wave_fields["NumSamples"][0])[0], len(source)//4)
+                self.assertEqual(struct.unpack_from(">H", cpk, wave_fields["ExtensionData"][0])[0], 65535)
+                cue_pos, _ = story_sound.blob(cpk, 4096, "CueTable")
+                self.assertEqual(struct.unpack_from(">I", cpk, story_sound.fields(cpk, cue_pos)["Length"][0])[0],
+                                 len(source)*1000//176400)
                 check_stream(packed, source, bands)
                 for invalid in (packed[:-1], packed[:45]+b"\x01"+packed[46:]):
                     with self.assertRaises(ValueError):
                         story_sound.sample_count(invalid)
                 with self.assertRaises(ValueError):
                     extract(cpk[:12320] + packed[:-1])
+
+    def test_byo_cipher56_and_subkey(self):
+        # Fictional test material. No client or resource key is bundled.
+        test_master = "0123456789ABCDEF"
+        test_subkey = "1234"
+        with tempfile.TemporaryDirectory() as tmp:
+            key_file = Path(tmp) / "key.json"
+            key_file.write_text(json.dumps({"key": test_master, "subkey": test_subkey}), "utf8")
+            key = story_sound.load_hca_key(key_file, environ={})
+            self.assertNotIn(test_master, repr(key))
+            self.assertEqual(key.subkey, 0x1234)
+            self.assertIsNone(story_sound.load_hca_key(environ={}))
+            with self.assertRaisesRegex(ValueError, "outside the repository"):
+                story_sound.load_hca_key(Path(story_sound.__file__), environ={})
+            self.assertEqual(story_sound.load_hca_key(environ={
+                "LSG_BYO_HCA_KEY": "0x" + test_master,
+                "LSG_BYO_HCA_SUBKEY": test_subkey}).effective_hex(), key.effective_hex())
+            without_subkey = story_sound.load_hca_key(environ={"LSG_BYO_HCA_KEY": test_master})
+            self.assertEqual(without_subkey.subkey, 0)
+            self.assertEqual(without_subkey.effective_hex(), test_master)
+            with self.assertRaisesRegex(ValueError, "either"):
+                story_sound.load_hca_key(key_file, environ={"LSG_BYO_HCA_KEY": test_master})
+            with self.assertRaisesRegex(ValueError, "requires"):
+                story_sound.load_hca_key(environ={"LSG_BYO_HCA_SUBKEY": test_subkey})
+
+            source = probe(TONES)
+            wav = BytesIO()
+            with wave.open(wav, "wb") as writer:
+                writer.setparams((2, 2, 44100, 0, "NONE", ""))
+                writer.writeframes(source)
+            logs = io.StringIO()
+            with redirect_stdout(logs), redirect_stderr(logs):
+                encrypted = story_sound.encode(wav.getvalue(), hca_key=key)
+                cpk = story_sound.pack(Blank, "BGM_EVENT_998", "BGM_EVENT_998",
+                                       wav.getvalue(), hca_key=key)
+            self.assertNotIn(test_master, logs.getvalue())
+            self.assertNotIn(key.effective_hex(), logs.getvalue())
+            self.assertNotIn(test_master.encode(), encrypted)
+            self.assertNotIn(test_master.encode(), cpk)
+            self.assertEqual(encrypted[44:46], b"\0\x38")
+            self.assertEqual(story_sound.sample_count(encrypted), 176400)
+            no_subkey_audio = story_sound.encode(wav.getvalue(), hca_key=without_subkey)
+            self.assertEqual(no_subkey_audio[44:46], b"\0\x38")
+            self.assertEqual(story_sound.sample_count(no_subkey_audio), 176400)
+            self.assertEqual(extract(cpk), encrypted)
+            sequence_pos, _ = story_sound.blob(cpk, 4096, "SeqCommandTable")
+            command_pos, command_size = story_sound.blob(cpk, sequence_pos, "Command")
+            self.assertEqual(command_size, 7)
+            self.assertEqual(cpk[command_pos:command_pos+command_size],
+                             bytes.fromhex("006f0400002710"))
+            original = Blank.audio_layout()[0]
+            story_sound.normalize_byo_bgm_sequence(original)
+            with self.assertRaisesRegex(ValueError, "Sequence command"):
+                story_sound.normalize_byo_bgm_sequence(original)
+            self.assertEqual(cpk[12288+14:12288+16], bytes.fromhex("3412"))
+            header_pos, hash_pos = story_sound.embedded_awb_fields(cpk)
+            self.assertEqual(cpk[header_pos:header_pos+28], cpk[12288:12288+28])
+            self.assertEqual(cpk[hash_pos:hash_pos+16],
+                             hashlib.md5(cpk[12288:12288+32+len(encrypted)],
+                                         usedforsecurity=False).digest())
+            altered = bytearray(encrypted)
+            altered[96+40] ^= 1
+            with self.assertRaises(ValueError):
+                story_sound.sample_count(altered)
+
+            master = int(test_master, 16)
+            result = subprocess.run(["ffmpeg", "-v", "error", "-xerror",
+                                     "-hca_lowkey", str(master & 0xffffffff),
+                                     "-hca_highkey", str(master >> 32),
+                                     "-hca_subkey", str(key.subkey),
+                                     "-f", "hca", "-i", "pipe:0", "-f", "s16le", "pipe:1"],
+                                    input=encrypted, capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0, "independent HCA decode failed")
+            self.assertNotIn(test_master.encode(), result.stdout + result.stderr)
+            pcm = array("h", result.stdout)
+            original = array("h", source)
+            if sys.byteorder != "little":
+                pcm.byteswap()
+                original.byteswap()
+            if len(pcm) == 173 * 1024 * 2:
+                pcm = pcm[128*2:128*2+176400*2]
+            self.assertEqual(len(pcm), len(original))
+            self.assertEqual(sum(x in (-32768, 32767) for x in pcm), 0)
+            for channel in (0, 1):
+                actual = pcm[channel::2]
+                expected = original[channel::2]
+                sign = 1 if sum(x*y for x, y in zip(actual, expected)) > 0 else -1
+                energy = sum(x*x for x in expected)
+                noise = sum((x-sign*y)**2 for x, y in zip(actual, expected))
+                self.assertGreater(10 * log10(energy / max(noise, 1)), 60)
+
+    def test_standard_adx_v3_fallback(self):
+        source = probe(TONES)
+        wav = BytesIO()
+        with wave.open(wav, "wb") as writer:
+            writer.setparams((2, 2, 44100, 0, "NONE", ""))
+            writer.writeframes(source)
+        direct = story_sound.encode_adx(wav.getvalue())
+        self.assertEqual(direct[:8], bytes.fromhex("8000002003120402"))
+        self.assertEqual(direct[18], 3)
+        cpk = story_sound.pack(Blank, "BGM_EVENT_998", "BGM_EVENT_998",
+                               wav.getvalue(), audio_codec="adx", acb_volume=0.02)
+        self.assertEqual(extract(cpk), direct)
+        seq_pos, _ = story_sound.blob(cpk, 4096, "SeqCommandTable")
+        _, cmd_size = story_sound.blob(cpk, seq_pos, "Command")
+        self.assertEqual(cmd_size, 19)
+        self.assertEqual(cpk[12288+14:12288+16], b"\0\0")
+        root = story_sound.fields(cpk, 4096)
+        self.assertAlmostEqual(struct.unpack_from(">f", cpk, root["AcbVolume"][0])[0], .02)
+        wave_pos, _ = story_sound.blob(cpk, 4096, "WaveformTable")
+        waveform = story_sound.fields(cpk, wave_pos)
+        self.assertEqual(cpk[waveform["EncodeType"][0]], 0)
+        self.assertEqual(struct.unpack_from(">I", cpk, waveform["NumSamples"][0])[0],
+                         story_sound.adx_sample_count(direct))
+        self.assertNotEqual(cpk[5200:5228], cpk[12288:12316])
 
 
 if __name__ == "__main__":

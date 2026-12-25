@@ -250,8 +250,9 @@ Run from the workspace. Use Python 3.10 or later, Pillow, FFmpeg with
 an HCA decoder, and the trusted local provider described above.
 External audio experiments require the .NET 10 SDK and VGAudio
 2.2.1 from NuGet. Restore once before offline builds. The loopback
-checker uses NumPy. External audio failed client playback validation
-and is disabled by default. Keep the signal overlay isolated.
+checker uses NumPy. External audio remains opt-in. The target client has
+passed isolated playback of BYO `ciph=56` HCA with a locally supplied key;
+keyless HCA and ADX have not passed that playback gate.
 The IR importer uses only the Python standard library. The Cargo integration
 test runs it via PYTHON, defaulting to py on Windows or python3 elsewhere.
 All generated files belong in a private directory. For the procedural
@@ -266,6 +267,35 @@ dotnet build scripts/hca -c Release
 python scripts/story_overlay.py --experimental-audio /private/native /private/dlc/signal
 python -B scripts/test_kag2ir.py
 ```
+
+For a local HCA cipher-56 build, keep the key file outside this
+repository. The builder rejects key files inside the repository. The file is
+UTF-8 JSON with a 16-digit hexadecimal `key` and an
+optional 4-digit hexadecimal `subkey` (both may have a `0x` prefix):
+
+```json
+{"key":"<16 hex digits>","subkey":"<4 hex digits>"}
+```
+
+Use `--hca-key-file /private/hca-key.json` with the `story_overlay.py` command
+above. Alternatively set `LSG_BYO_HCA_KEY` and optionally
+`LSG_BYO_HCA_SUBKEY` in the local environment; file and environment sources
+cannot be combined. The builder passes the derived key to the VGAudio encoder
+process through stdin, writes `ciph=56` with fresh header and frame CRC16,
+and sets the AWB subkey. It never puts the key in a manifest or log. With no
+key source, HCA remains `ciph=0`. For encrypted BGM cues, the builder retains
+the known native template's final Sequence command and removes its two
+attenuating commands. It validates the exact original command before editing
+and leaves the HCA/AWB bytes untouched. In the isolated client comparison,
+this raised the 440/880 Hz probe by 9.6 dB without clipping; the resulting
+peak was about 4.5 dB below the sampled native title BGM peak at the same
+device and host volume settings.
+
+The keyless ADX v3 diagnostic fallback uses
+`--audio-codec adx --acb-volume 0.02` with `--experimental-audio`. It retains
+FFmpeg's ADX v3 header byte 18 and uses UTF pointers for the embedded AWB
+header and hash. The ACB volume is an explicit experimental gain. ADX v3
+still failed the target client listening test.
 
 Only in a low-volume test environment, set story_mounts to ["dlc/signal"] and story_assets to "native".
 Rebuild and restart as for a banner change. Supply a fresh output directory
