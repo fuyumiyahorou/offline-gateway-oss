@@ -109,7 +109,8 @@ def scripts(codec, base, additions):
     return output
 
 
-def build(codec, output, packs, banners, *, experimental_audio=False):
+def build(codec, output, packs, banners, *, experimental_audio=False,
+          hca_key_file=None, audio_codec="hca", acb_volume=1.0):
     from PIL import Image
     tiles, additions, pins = {}, {}, {}
     images, routes, sounds = {}, {}, {}
@@ -166,16 +167,20 @@ def build(codec, output, packs, banners, *, experimental_audio=False):
                 additions[sid] = local(name)
     require(additions and tiles and banners.keys() <= pins.keys(), "check pack selection")
     require(not sounds or experimental_audio,
-            "external audio failed playback validation, use --experimental-audio only for isolated tests")
+            "external audio is opt-in; use --experimental-audio for an isolated overlay")
     base = codec.bundles()
     result = scripts(codec, base, additions)
     banner = "Banner/DownloadBanner"
     result[banner] = atlas(codec, base[banner], tiles)
     if sounds:
-        from story_sound import pack
+        from story_sound import load_hca_key, pack
+        if audio_codec not in ("hca", "adx") or (audio_codec == "adx" and hca_key_file):
+            raise ValueError("unsupported audio codec or key combination")
+        hca_key = load_hca_key(hca_key_file) if audio_codec == "hca" else None
         for path, args in sounds.items():
             routes[path] = codec.name_hash(path)
-            result[path] = pack(codec, *args)
+            result[path] = pack(codec, *args, hca_key=hca_key,
+                                audio_codec=audio_codec, acb_volume=acb_volume)
     if images:
         from story_images import bundle
         for path, data in images.items():
@@ -201,8 +206,15 @@ if __name__ == "__main__":
     parser.add_argument("packs", nargs="+", type=Path)
     parser.add_argument("--banner", nargs=2, action="append", default=[], metavar=("PACK","PNG"))
     parser.add_argument("--experimental-audio", action="store_true",
-                        help="allow unverified external HCA in an isolated diagnostic overlay")
+                        help="allow external audio in an isolated overlay")
+    parser.add_argument("--hca-key-file", type=Path,
+                        help="local JSON BYO HCA key file; alternatively set LSG_BYO_HCA_KEY")
+    parser.add_argument("--audio-codec", choices=("hca", "adx"), default="hca",
+                        help="use HCA or the standard, keyless ADX v3 diagnostic codec")
+    parser.add_argument("--acb-volume", type=float, default=1.0,
+                        help="diagnostic ACB gain in (0, 1]; ADX may need a low value")
     args = parser.parse_args()
     import story_resource_provider
     build(story_resource_provider, args.output, args.packs, dict(args.banner),
-          experimental_audio=args.experimental_audio)
+          experimental_audio=args.experimental_audio, hca_key_file=args.hca_key_file,
+          audio_codec=args.audio_codec, acb_volume=args.acb_volume)
