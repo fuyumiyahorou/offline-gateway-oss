@@ -1,6 +1,7 @@
 """Build a private native overlay with the operator's local resource codec."""
 import argparse
 import copy
+import csv
 import hashlib
 import json
 import re
@@ -15,6 +16,25 @@ def digest(data):
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def reserved_bgm(cue):
+    return bool(re.fullmatch(r"BGM_EVENT_(?:9[0-9]{2,4}|[A-Z][A-Z0-9]{2})", cue))
+
+
+def reserved_se(cue):
+    return bool(re.fullmatch(r"9[A-Z0-9]_[a-zA-Z0-9_-]{10}|9[0-9]{2,4}_[a-zA-Z0-9_-]{10}", cue))
+
+
+def native_audio_paths(index, decode):
+    """Read decoded native index names; fail closed on an unknown index shape."""
+    try:
+        rows = csv.reader(decode(index).splitlines())
+        names = {row[4] for row in rows if len(row) > 4 and row[4].startswith("Audio/")}
+    except (UnicodeError, csv.Error) as error:
+        raise ValueError("unreadable BYO audio index") from error
+    require(names, "BYO audio index required for collision check")
+    return names
 
 
 def atlas(codec, payload, tiles):
@@ -116,7 +136,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
     require(bgm_gain_db == 0 or audio_codec == "hca", "BGM attenuation requires HCA")
     from PIL import Image
     tiles, additions, pins = {}, {}, {}
-    images, routes, sounds = {}, {}, {}
+    images, routes, sounds, voice_banks = {}, {}, {}, {}
     for root in packs:
         manifest = json.loads((root/"dlc.json").read_bytes())
         if not manifest["enabled"]:
@@ -142,13 +162,26 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                 if op == "sound":
                     cue = event["cue"]
                     bgm = event["kind"] == "bgm"
-                    require(re.fullmatch("BGM_EVENT_9[0-9]{2}" if bgm else "9[0-9]_[a-zA-Z0-9_-]{10}", cue), "reserved cue required")
+                    require(reserved_bgm(cue) if bgm else reserved_se(cue), "reserved cue required")
                     sheet = cue if bgm else "SE_" + cue[:2]
                     path = ("Audio/Bgm/" if bgm else "Audio/") + sheet + ".cpk.bytes"
                     item = (cue, sheet, local("assets/" + event["file"]),
                             input_level(event.get("input_gain", 1.0), bgm_gain_db if bgm else 0.0),
                             event.get("loop_start"), event.get("loop_end"))
                     require(sounds.setdefault(path, item) == item, "duplicate sound slot")
+                if op == "voice":
+                    cue, bank = event["cue"], event["bank"]
+                    require(re.fullmatch(r"0_[BV][0-9]{3,5}", cue)
+                            and isinstance(bank, int) and 100000 <= bank <= 999999,
+                            "invalid voice cue")
+                    require("file" in event, "native voice needs a source file")
+                    sheet = ("Servants" if cue.startswith("0_B") else "ValVoice") + f"_{bank}"
+                    path = f"Audio/{sheet}.cpk.bytes"
+                    entry = (cue, local("assets/" + event["file"]),
+                             input_level(event.get("input_gain", 1.0)))
+                    bank_rows = voice_banks.setdefault(path, {})
+                    require(bank_rows.setdefault(cue, entry) == entry,
+                            "conflicting voice cue")
                 if op not in ("back", "show"):
                     continue
                 path = ("Back/back" if op == "back" else "CharaFigure/") + str(event["id"])
@@ -171,14 +204,21 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                 require(sid not in additions, "duplicate script")
                 additions[sid] = local(name)
     require(additions and tiles and banners.keys() <= pins.keys(), "check pack selection")
-    require(not sounds or experimental_audio,
+    require(not (sounds or voice_banks) or experimental_audio,
             "external audio is opt-in; use --experimental-audio for an isolated overlay")
+    index = codec.index()
+    if sounds or voice_banks:
+        native = native_audio_paths(index, codec.read_list)
+        native_hashes = {codec.name_hash(name) for name in native}
+        for path in sounds.keys() | voice_banks.keys():
+            require(path not in native and codec.name_hash(path) not in native_hashes,
+                    "native audio collision: " + path)
     base = codec.bundles()
     result = scripts(codec, base, additions)
     banner = "Banner/DownloadBanner"
     result[banner] = atlas(codec, base[banner], tiles)
-    if sounds:
-        from story_sound import load_hca_key, pack
+    if sounds or voice_banks:
+        from story_sound import load_hca_key, pack, pack_voices
         if audio_codec not in ("hca", "adx") or (audio_codec == "adx" and hca_key_file):
             raise ValueError("unsupported audio codec or key combination")
         hca_key = load_hca_key(hca_key_file) if audio_codec == "hca" else None
@@ -187,12 +227,19 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
             result[path] = pack(codec, *args[:3], hca_key=hca_key,
                                 audio_codec=audio_codec, acb_volume=acb_volume,
                                 input_gain=args[3], loop_start=args[4], loop_end=args[5])
+        for path, cues in voice_banks.items():
+            require(audio_codec == "hca" and hca_key is not None,
+                    "multi-cue voices require encrypted HCA")
+            sheet = path.removeprefix("Audio/").removesuffix(".cpk.bytes")
+            routes[path] = codec.name_hash(path)
+            result[path] = pack_voices(codec, sheet, list(cues.values()),
+                                       hca_key=hca_key, acb_volume=acb_volume)
     if images:
         from story_images import bundle
         for path, data in images.items():
             routes[path] = codec.name_hash(path)
             result[path] = bundle(codec, path, data)
-    manifest = dict(packs=pins, index=digest(codec.index()), additions=routes,
+    manifest = dict(packs=pins, index=digest(index), additions=routes,
                     bundles={k: digest(data) for k, data in result.items()})
     output.parent.mkdir(parents=True, exist_ok=True)
     require(not output.exists(), "use a fresh output directory")

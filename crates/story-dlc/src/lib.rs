@@ -218,10 +218,22 @@ fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
     if let Some(s) = scene {
         let mut events = s.timeline.iter().peekable();
         let mut speaker = String::new();
+        let mut active_voice: Option<String> = None;
         for i in 0..=s.dialogue.len() {
+            if i > 0
+                && let Some(cue) = active_voice.take()
+            {
+                lines.push(format!("[voiceStop {cue}]"));
+            }
             while let Some(event) = events.next_if(|e| e.at == i) {
                 if i > 0 {
                     lines.push("[messageOff]".into());
+                }
+                if let timeline::Cue::Voice { bank, cue, .. } = &event.action {
+                    if let Some(previous) = active_voice.take() {
+                        lines.push(format!("[voiceStop {previous}]"));
+                    }
+                    active_voice = Some(format!("{bank}_{cue}"));
                 }
                 event.action.compile(&mut lines, &mut speaker)?;
             }
@@ -229,9 +241,17 @@ fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
             for row in text.split('\n') {
                 literal(row)?;
             }
-            for page in pages(text) {
+            for (part, page) in pages(text).into_iter().enumerate() {
+                if part > 0
+                    && let Some(cue) = active_voice.take()
+                {
+                    lines.push(format!("[voiceStop {cue}]"));
+                }
                 lines.extend([format!("＠{speaker}"), format!("{page}[k]"), String::new()]);
             }
+        }
+        if let Some(cue) = active_voice {
+            lines.push(format!("[voiceStop {cue}]"));
         }
         for (i, c) in s.choices.iter().enumerate() {
             literal(&c.label)?;
@@ -254,6 +274,72 @@ fn avg(scene: Option<&Scene>) -> Result<Vec<u8>> {
         String::new(),
     ]);
     Ok(lines.join("\n").into_bytes())
+}
+#[test]
+fn native_voice_stops_at_each_page_boundary() -> Result<()> {
+    let scene: Scene = serde_json::from_value(json!({
+        "id":"sample","spot_id":1800000001,"quest_id":1800000002,
+        "script_id":1800000003,"dialogue":["First.","Second.","Third."],
+        "timeline":[
+            {"at":0,"op":"voice","bank":900123,"cue":"0_B000"},
+            {"at":1,"op":"voice","bank":900123,"cue":"0_B001"}
+        ]
+    }))?;
+    let text = String::from_utf8(avg(Some(&scene))?)?;
+    let first = text.find("[voice 900123_0_B000]").context("first cue")?;
+    let stop_first = text
+        .find("[voiceStop 900123_0_B000]")
+        .context("first stop")?;
+    let second = text.find("[voice 900123_0_B001]").context("second cue")?;
+    let stop_second = text
+        .find("[voiceStop 900123_0_B001]")
+        .context("second stop")?;
+    ensure!(first < stop_first && stop_first < second && second < stop_second);
+    ensure!(stop_second < text.find("Third.").context("third page")?);
+    Ok(())
+}
+#[test]
+fn compiles_more_than_one_thousand_native_microchapters() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let input = temp.path().join("input");
+    fs::create_dir(&input)?;
+    let scenes: Vec<_> = (0..1001)
+        .map(|i| {
+            let mut scene = json!({
+                "id":format!("room{i}"),
+                "spot_id":1_800_100_000+i,
+                "quest_id":1_800_102_000+i,
+                "script_id":1_800_104_000+i,
+                "dialogue":[format!("Room {i}.")]
+            });
+            if i == 1000 {
+                scene["ending_id"] = json!("complete");
+            } else {
+                scene["goto_scene"] = json!(format!("room{}", i + 1));
+            }
+            scene
+        })
+        .collect();
+    fs::write(
+        input.join("story.json"),
+        serde_json::to_vec(&json!({
+            "pack_id":"many-rooms","version":"1.0","title":"Many rooms",
+            "war_id":1_800_099_999,"native":{"script_base":1_900_000},
+            "scenes":scenes
+        }))?,
+    )?;
+    let compiled = compile(&input, &temp.path().join("compiled"))?;
+    ensure!(
+        compiled.join("avg/0190100010.txt").is_file(),
+        "last native script missing"
+    );
+    let manifest: Value = serde_json::from_slice(&fs::read(compiled.join("dlc.json"))?)?;
+    ensure!(
+        manifest["overlay"]["mstQuest"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 1001)
+    );
+    Ok(())
 }
 type Files = Map<String, Vec<u8>>;
 impl Story {

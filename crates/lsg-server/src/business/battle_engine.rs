@@ -2810,6 +2810,14 @@ impl Engine {
             success["oldUserEquip"] = json!([]);
             return Ok(success);
         }
+        let slots = rows(&battle["battleInfo"]["myDeck"], "svts")?;
+        if battle["battleInfo"]["userEquipId"] == 0
+            && !slots.is_empty()
+            && slots.iter().all(|slot| slot["isFollowerSvt"] == true)
+        {
+            success["oldUserEquip"] = json!([]);
+            return Ok(success);
+        }
         let selected: Vec<_> = rows(tables, "userEquip")?
             .iter()
             .filter(|r| r["id"] == battle["battleInfo"]["userEquipId"])
@@ -3396,7 +3404,13 @@ impl Engine {
         let branch = self.branch(master, parent, p, variant, number(fields, "questSelect")?)?;
         let q = branch.map_or(parent, |b| b.child);
         let extended = self.runtime.extended(q, p, variant);
-        let kind = if let Some(model) = extended {
+        let kind = if locked.is_some() {
+            ensure!(
+                q == parent && p == 1 && variant == 0,
+                "fixed encounter source coordinate"
+            );
+            "pre-russia"
+        } else if let Some(model) = extended {
             let admission = self
                 .runtime
                 .extended(parent, p, variant)

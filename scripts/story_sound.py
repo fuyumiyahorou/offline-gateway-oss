@@ -83,9 +83,11 @@ def crc16(data):
 
 
 def hca_details(audio):
-    """Validate our stereo HCA profile and return (samples, loop points or None)."""
+    """Validate our mono/stereo HCA profile and return (samples, loop points)."""
     if (len(audio) < 96 or audio[:6] != bytes.fromhex("484341000200")
-            or audio[8:16] != bytes.fromhex("666d74000200ac44")
+            or audio[8:12] != b"fmt\0"
+            or audio[12:14] not in (b"\1\0", b"\2\0")
+            or audio[14:16] != b"\xac\x44"
             or audio[24:28] != b"comp"):
         raise ValueError("unsupported HCA format or cipher")
     header = int.from_bytes(audio[6:8], "big")
@@ -153,8 +155,11 @@ def input_level(linear, gain_db=0.0):
     return linear * 10 ** (gain_db / 20)
 
 
-def encode(data, *, hca_key=None, input_gain=1.0, loop_start=None, loop_end=None):
+def encode(data, *, hca_key=None, input_gain=1.0, loop_start=None, loop_end=None,
+           channels=2):
     input_gain = input_level(input_gain)
+    if channels not in (1, 2):
+        raise ValueError("unsupported channel count")
     if (loop_start is None) != (loop_end is None):
         raise ValueError("loop points must be supplied together")
     if loop_start is not None and (not isinstance(loop_start, int) or isinstance(loop_start, bool)
@@ -171,12 +176,12 @@ def encode(data, *, hca_key=None, input_gain=1.0, loop_start=None, loop_end=None
                "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0"]
         if input_gain != 1.0:
             cmd += ["-af", f"volume={input_gain:.8f}"]
-        cmd += ["-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(wav)]
+        cmd += ["-ac", str(channels), "-ar", "44100", "-c:a", "pcm_s16le", str(wav)]
         subprocess.run(cmd,
                        input=data, check=True, timeout=30)
         with wave.open(str(wav)) as pcm:
             source_samples = pcm.getnframes()
-        if input_gain != 1.0:
+        if input_gain != 1.0 or channels == 1:
             unclipped_pcm(wav)
         if loop_start is not None:
             if loop_end > source_samples:
@@ -193,6 +198,8 @@ def encode(data, *, hca_key=None, input_gain=1.0, loop_start=None, loop_end=None
         if process.returncode or process.stdout or process.stderr:
             raise ValueError("HCA encoder failed")
         audio = out.read_bytes()
+        if audio[12:14] != bytes((channels, 0)):
+            raise ValueError("unexpected HCA channel count")
         cipher_at = 56 if loop_start is not None else 40
         if audio[cipher_at+4:cipher_at+6] != (b"\0\x38" if hca_key else b"\0\0"):
             raise ValueError("unexpected HCA cipher")
@@ -444,3 +451,204 @@ def pack(codec, cue, sheet, data, *, hca_key=None, audio_codec="hca", acb_volume
             or buf[start+32:start+32+len(audio)] != audio):
         raise ValueError("invalid packed AWB metadata")
     return bytes(buf)
+
+
+_UTF_WIDTH = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4,
+              6: 8, 7: 8, 8: 4, 10: 4, 11: 8}
+
+
+class VoiceUtf:
+    """Bounded reader for the BYO provider's multi-row ACB template."""
+
+    def __init__(self, data, start, limit=None):
+        if data[start:start+4] != b"@UTF":
+            raise ValueError("missing voice UTF table")
+        self.data, self.start = data, start
+        self.length = int.from_bytes(data[start+4:start+8], "big") + 8
+        if limit is not None and self.length > limit:
+            raise ValueError("nested voice UTF exceeds blob")
+        at = lambda offset, width: int.from_bytes(data[start+offset:start+offset+width], "big")
+        self.rows = start + 8 + at(10, 2)
+        self.strings = start + 8 + at(12, 4)
+        self.blobs = start + 8 + at(16, 4)
+        columns, self.width, self.count = at(24, 2), at(26, 2), at(28, 4)
+        if not (start+32+columns*5 <= self.rows <= self.strings
+                <= self.blobs <= start+self.length):
+            raise ValueError("invalid voice UTF offsets")
+        self.fields = {}
+        self.constants = {}
+        pos, offset = start+32, 0
+        for _ in range(columns):
+            flag = data[pos]
+            kind, storage = flag & 15, flag & 0xf0
+            if kind not in _UTF_WIDTH:
+                raise ValueError("unsupported voice UTF field")
+            name = self.string(at(pos-start+1, 4))
+            pos += 5
+            if storage == 0x30:
+                self.constants[name] = (pos, kind)
+                pos += _UTF_WIDTH[kind]
+            elif storage == 0x50:
+                self.fields[name] = (offset, kind)
+                offset += _UTF_WIDTH[kind]
+            elif storage not in (0, 0x10):
+                raise ValueError("unsupported voice UTF storage")
+        if pos > self.rows or offset > self.width or self.rows+self.width*self.count > self.strings:
+            raise ValueError("voice UTF rows overlap")
+
+    def string(self, delta):
+        start = self.strings + delta
+        end = self.data.find(b"\0", start, self.blobs)
+        if end < start:
+            raise ValueError("invalid voice UTF string")
+        return bytes(self.data[start:end]).decode("utf-8")
+
+    def position(self, name, row, kind):
+        if not 0 <= row < self.count or self.fields.get(name, (None, None))[1] != kind:
+            raise ValueError("missing voice UTF field " + name)
+        return self.rows + row*self.width + self.fields[name][0]
+
+    def value(self, name, row, kind):
+        if name in self.constants:
+            pos, actual = self.constants[name]
+            if actual != kind:
+                raise ValueError("voice UTF constant type")
+        else:
+            pos = self.position(name, row, kind)
+        return int.from_bytes(self.data[pos:pos+_UTF_WIDTH[kind]], "big")
+
+    def put(self, name, row, kind, value):
+        pos = self.position(name, row, kind)
+        self.data[pos:pos+_UTF_WIDTH[kind]] = value.to_bytes(_UTF_WIDTH[kind], "big")
+
+    def put_constant(self, name, kind, value):
+        pos, actual = self.constants[name]
+        if actual != kind:
+            raise ValueError("voice UTF constant type")
+        self.data[pos:pos+_UTF_WIDTH[kind]] = value.to_bytes(_UTF_WIDTH[kind], "big")
+
+    def blob(self, name, row=0):
+        pos = self.position(name, row, 11)
+        delta, length = struct.unpack_from(">II", self.data, pos)
+        address = self.blobs + delta
+        if length <= 0 or address+length > self.start+self.length:
+            raise ValueError("invalid voice UTF blob")
+        return address, length
+
+    def child(self, name):
+        pos, size = self.blob(name)
+        return VoiceUtf(self.data, pos, size)
+
+
+def _align(value, width):
+    return (value+width-1)//width*width
+
+
+def _voice_awb(streams, subkey):
+    count = len(streams)
+    if not 1 <= count <= 65535:
+        raise ValueError("voice stream count")
+    header_size = 16 + count*2 + (count+1)*4
+    bank = bytearray(_align(header_size, 32))
+    bank[:8] = b"AFS2\x01\x04\x02\x00"
+    struct.pack_into("<IHH", bank, 8, count, 32, subkey)
+    offset_base = 16 + count*2
+    for i, stream in enumerate(streams):
+        if not stream or len(bank)+len(stream) > 64*1024*1024:
+            raise ValueError("voice bank capacity")
+        struct.pack_into("<H", bank, 16+i*2, i)
+        bank.extend(bytes(_align(len(bank), 32)-len(bank)))
+        struct.pack_into("<I", bank, offset_base+i*4, len(bank))
+        bank.extend(stream)
+    struct.pack_into("<I", bank, offset_base+count*4, len(bank))
+    return bytes(bank), bytes(bank[:header_size+2])
+
+
+def pack_voices(codec, sheet, voices, *, hca_key, acb_volume=1.0):
+    """Fill a local multi-cue mono template with generated, encrypted streams.
+
+    The BYO provider supplies voice_layout(count): (CPK bytes, old sheet name,
+    ACB offset, ACB size, AWB offset, AWB size). Its ACB must have exactly
+    count cue, cue-name and waveform rows. All AWB streams are replaced.
+    """
+    if hca_key is None or not 0 < acb_volume <= 1:
+        raise ValueError("voice HCA key and volume required")
+    if not voices or len({row[0] for row in voices}) != len(voices):
+        raise ValueError("duplicate or empty voice cue list")
+    if not sheet.isascii() or not sheet.replace("_", "").isalnum():
+        raise ValueError("invalid voice sheet")
+    template, old, acb_start, acb_size, awb_start, awb_size = codec.voice_layout(len(voices))
+    if not isinstance(old, bytes) or len(old) != len(sheet) or old == sheet.encode():
+        raise ValueError("incompatible voice sheet template")
+    original = bytes(template)
+    old_end = _align(awb_start+awb_size, 2048)
+    if (original[:4] != b"CPK " or original[2048:2052] != b"TOC "
+            or original[old_end:old_end+4] != b"ETOC"
+            or acb_start != 4096 or acb_start+acb_size > awb_start
+            or awb_start % 2048 or len(original) < old_end+4):
+        raise ValueError("unsupported voice CPK layout")
+    streams = [encode(data, hca_key=hca_key, input_gain=gain, channels=1)
+               for _, data, gain in voices]
+    bank, header = _voice_awb(streams, hca_key.subkey)
+    acb = bytearray(original[acb_start:acb_start+acb_size])
+    root = VoiceUtf(acb, 0)
+    cues, names, waves = (root.child(name) for name in
+                          ("CueTable", "CueNameTable", "WaveformTable"))
+    count = len(voices)
+    if (cues.count, names.count, waves.count) != (count, count, count):
+        raise ValueError("voice template cue count differs")
+    if "LoopFlag" in waves.constants:
+        waves.put_constant("LoopFlag", 0, 0)
+    seen = set()
+    for row in range(count):
+        index = names.value("CueIndex", row, 2)
+        if index >= count or index in seen:
+            raise ValueError("invalid voice cue index")
+        seen.add(index)
+        cue, _, _ = voices[index]
+        if not cue.isascii() or not cue.replace("_", "").isalnum():
+            raise ValueError("invalid voice cue name")
+        offset = names.value("CueName", row, 10)
+        start = names.strings + offset
+        end = acb.find(b"\0", start, names.blobs)
+        if end-start != len(cue):
+            raise ValueError("voice cue width differs from template")
+        acb[start:end] = cue.encode("ascii")
+        if waves.value("NumChannels", index, 0) != 1 or waves.value("StreamAwbId", index, 2) != index:
+            raise ValueError("voice waveform identity differs")
+        samples = sample_count(streams[index])
+        cues.put("Length", index, 4, samples*1000//44100)
+        waves.put("NumSamples", index, 4, samples)
+        if "LoopFlag" in waves.fields:
+            waves.put("LoopFlag", index, 0, 0)
+    hp, hs = root.child("StreamAwbAfs2Header").blob("Header")
+    mp, ms = root.child("StreamAwbHash").blob("Hash")
+    if hs != len(header) or ms != 16:
+        raise ValueError("voice AWB metadata width differs")
+    acb[hp:hp+hs] = header
+    acb[mp:mp+ms] = hashlib.md5(bank, usedforsecurity=False).digest()
+    if old not in acb:
+        raise ValueError("voice ACB sheet name missing")
+    acb = acb.replace(old, sheet.encode())
+    new_end = _align(awb_start+len(bank), 2048)
+    result = bytearray(original[:awb_start])
+    result[acb_start:acb_start+acb_size] = acb
+    result.extend(bank)
+    result.extend(bytes(new_end-len(result)))
+    result.extend(original[old_end:])
+    for pos, width, expected, value in (
+        (2167, 4, awb_size, len(bank)), (2171, 4, awb_size, len(bank)),
+        (324, 8, 2*(acb_size+awb_size), 2*(acb_size+len(bank))),
+        (332, 8, 2*(acb_size+awb_size), 2*(acb_size+len(bank))),
+        (284, 8, old_end-4096, new_end-4096), (308, 8, old_end, new_end)):
+        if int.from_bytes(result[pos:pos+width], "big") != expected:
+            raise ValueError("voice CPK size field differs")
+        result[pos:pos+width] = value.to_bytes(width, "big")
+    prefix = result[:awb_start].replace(old, sheet.encode())
+    if len(prefix) != awb_start or sheet.encode() not in prefix:
+        raise ValueError("voice CPK sheet replacement failed")
+    result[:awb_start] = prefix
+    if (bytes(result[acb_start:acb_start+acb_size]) != bytes(acb)
+            or bytes(result[awb_start:awb_start+len(bank)]) != bank):
+        raise ValueError("voice CPK readback differs")
+    return bytes(result)

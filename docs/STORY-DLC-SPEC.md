@@ -473,10 +473,13 @@ The native client uses cue names and CRI packages. A raw WAV, OGG or
 MP3 file under assets is input to the converter. It cannot be passed
 as a filename to a native play command. Installed local cues remain
 available through avg.bgm and avg.se. The timeline sound operation
-uses an external file and a reserved cue. Use BGM_EVENT_900 through
-BGM_EVENT_999 or a two-digit prefix 90 through 99 followed by an
-underscore and ten ASCII identifier characters for SE. Each SE prefix
-owns one sheet. Existing paths are rejected.
+uses an external file and a reserved cue. Music slots accept
+`BGM_EVENT_9` followed by two to four digits, or `BGM_EVENT_` followed
+by one uppercase letter and two uppercase letters or digits. Effects use
+`9` followed by one uppercase letter or digit, or `9` followed by two to
+four digits, then an underscore and ten ASCII identifier characters.
+Each SE prefix owns one sheet. The builder rejects a path or name hash
+already present in the native asset index.
 
 The builder converts the input to stereo 44100 Hz HCA. A sound timeline event
 may specify `input_gain` in `(0, 1]` and paired `loop_start` / `loop_end`
@@ -501,6 +504,26 @@ Long streams expand the blank AWB slot up to 64 MiB. Only the supported
 two-entry CPK/TOC/ETOC layout is accepted; offsets, totals, embedded AWB
 header and checksum are updated and checked. No encrypted input is accepted
 by this adapter. A private provider is required for packaging.
+
+For dialogue voice, add `{"at":0,"op":"voice","bank":900123,
+"cue":"0_B000","file":"sample.wav"}` to a scene timeline. `0_B`
+selects `Audio/Servants_<bank>.cpk.bytes` and `0_V` selects
+`Audio/ValVoice_<bank>.cpk.bytes`. The `file` is optional when compiling
+scripts against an already mounted voice bank; the overlay builder needs
+it for each cue it packages. It accepts an optional `input_gain` in
+`(0, 1]`. Multiple mono cues in one bank are ordered by their timeline
+appearance. The packer requires a private `voice_layout(count)` provider
+returning a matching multi-row ACB/CPK template, then replaces every
+stream, validates the cue and waveform IDs, and emits encrypted HCA.
+The compiler adds `[voiceStop <bank>_<cue>]` at each following dialogue page, including
+wrapped pages and the end of a scene. A new voice event first stops the
+previous cue. Voice packaging is opt-in via `--experimental-audio`.
+
+The same compiled DLC can contain over 1000 short scenes; IDs and source
+quest bindings remain per scene. Runtime battle and NPC rows are projected
+in memory from the immutable source pack. A locked NPC battle with no
+selected Mystic Code equipment returns an empty equipment snapshot at
+result time.
 
 The compiler emits `[bgm BGM_EVENT_998 0.1]` and
 `[cueSe SE_98 98_switchtest]` for the demo. Only the latter command

@@ -41,6 +41,14 @@ pub(super) enum Cue {
     StopBgm {
         cue: String,
     },
+    Voice {
+        bank: u32,
+        cue: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_gain: Option<f32>,
+    },
     Sound {
         kind: Sound,
         cue: String,
@@ -76,10 +84,31 @@ impl Position {
     }
 }
 fn valid_bgm(cue: &str) -> bool {
-    cue.len() == 13
-        && cue
-            .strip_prefix("BGM_EVENT_9")
-            .is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
+    cue.strip_prefix("BGM_EVENT_").is_some_and(|n| {
+        n.strip_prefix('9').is_some_and(|digits| {
+            (2..=4).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit())
+        }) || (n.len() == 3
+            && n.as_bytes()[0].is_ascii_uppercase()
+            && n.as_bytes()[1..].iter().all(u8::is_ascii_alphanumeric))
+    })
+}
+fn valid_se(cue: &str) -> bool {
+    cue.split_once('_').is_some_and(|(stem, name)| {
+        name.len() == 10
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            && (stem.len() == 2 && stem.starts_with('9') && stem.as_bytes()[1].is_ascii_uppercase()
+                || stem.strip_prefix('9').is_some_and(|digits| {
+                    (1..=4).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit())
+                }))
+    })
+}
+fn valid_voice(cue: &str) -> bool {
+    ["0_B", "0_V"].into_iter().any(|prefix| {
+        cue.strip_prefix(prefix)
+            .is_some_and(|n| (3..=5).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit()))
+    })
 }
 
 // Resident cues never allocate an overlay slot. Only se has no fade argument.
@@ -102,6 +131,14 @@ impl Cue {
                 cue,
                 ..
             } => Some(format!("Audio/SE_{}.cpk.bytes", cue.split('_').next()?)),
+            Self::Voice { bank, cue, .. } => Some(format!(
+                "Audio/{}_{bank}.cpk.bytes",
+                if cue.starts_with("0_B") {
+                    "Servants"
+                } else {
+                    "ValVoice"
+                }
+            )),
             _ => None,
         }
     }
@@ -155,6 +192,21 @@ impl Cue {
                 ensure!(valid_bgm(cue), "invalid stop cue");
                 lines.push(format!("[bgmStop {cue} 0.1]"));
             }
+            Self::Voice {
+                bank,
+                cue,
+                input_gain,
+                ..
+            } => {
+                ensure!(
+                    (100000..=999999).contains(bank)
+                        && valid_voice(cue)
+                        && input_gain
+                            .is_none_or(|gain| gain.is_finite() && gain > 0.0 && gain <= 1.0),
+                    "invalid voice cue"
+                );
+                lines.push(format!("[voice {bank}_{cue}]"));
+            }
             Self::Sound {
                 kind,
                 cue,
@@ -179,11 +231,7 @@ impl Cue {
                     key(cue)
                         && match kind {
                             Sound::Bgm => valid_bgm(cue),
-                            Sound::Se =>
-                                cue.len() == 13
-                                    && cue.starts_with('9')
-                                    && cue.as_bytes()[1].is_ascii_digit()
-                                    && cue.as_bytes()[2] == b'_',
+                            Sound::Se => valid_se(cue),
                         },
                     "invalid reserved audio cue"
                 );
@@ -222,6 +270,11 @@ pub(super) fn collect(
             if let Some(old) = images.insert(path, binding.clone()) {
                 ensure!(old == binding, "audio slot reused");
             }
+            (file.as_str(), true)
+        } else if let Cue::Voice {
+            file: Some(file), ..
+        } = &event.action
+        {
             (file.as_str(), true)
         } else {
             continue;

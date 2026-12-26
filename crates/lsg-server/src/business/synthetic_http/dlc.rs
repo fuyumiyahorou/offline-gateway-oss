@@ -382,6 +382,152 @@ async fn signed_native_story_rewind() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn three_locked_npc_battles_use_untouched_runtime_pack() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (mut config, who) = registered(root).await?;
+    let runtime = root.join("pack/runtime_master.sqlite");
+    let before = fs::read(&runtime)?;
+    let input = root.join("fixed-party");
+    fs::create_dir(&input)?;
+    let guest = json!({"slot":1,"svt_id":77,"level":10,"hp":500,"atk":50,
+        "ascension":0,"skill_ids":[0,0,0],"skill_levels":[0,0,0],"np_id":8,"np_level":1});
+    let enemy = json!({"svt_id":78,"level":1,"hp":10,"atk":1,"class_id":1,
+        "skill_ids":[0,0,0],"skill_levels":[0,0,0],"np_id":0,"np_level":0,"ai_id":1});
+    let mut scenes = vec![];
+    for i in 0..3 {
+        scenes.push(json!({"id":format!("room{i}"),"spot_id":1800000101+i,
+            "quest_id":1800000111+i,"script_id":1800000121+i,
+            "dialogue":[format!("Room {i}.")],
+            "battle_encounter":{"name":format!("Room {i}"),"hp":1,
+                "source_quest":1000000,"party_mode":"locked_npc_only",
+                "npcs":[guest],"waves":[[enemy]]},
+            "goto_scene":format!("room{}",i+1)}));
+    }
+    scenes.push(json!({"id":"room3","spot_id":1800000104,
+        "quest_id":1800000114,"script_id":1800000124,
+        "dialogue":["All rooms cleared."],"ending_id":"complete"}));
+    fs::write(
+        input.join("story.json"),
+        serde_json::to_vec(&json!({
+            "pack_id":"neutral-fixed-party","version":"1.0","title":"Three rooms",
+            "war_id":1800000100,"scenes":scenes
+        }))?,
+    )?;
+    config
+        .business
+        .story_mounts
+        .push(story_dlc::compile(&input, &root.join("dlc"))?);
+    config
+        .business
+        .story_accounts
+        .insert("1".into(), digest(A.as_bytes()));
+    let app = router(&config)?;
+    let projected = master(&app).await?;
+    for table in [
+        "mstQuestPhase",
+        "mstQuestPhaseDetail",
+        "mstStage",
+        "npcFollower",
+        "npcSvtFollower",
+    ] {
+        let count = rows(&projected, table)?
+            .iter()
+            .filter(|r| {
+                let quest = if table == "npcSvtFollower" {
+                    0
+                } else {
+                    r["questId"].as_i64().unwrap_or(0)
+                };
+                table == "npcSvtFollower" && r["id"].as_i64().is_some_and(|id| id >= 1_900_000_000)
+                    || (1800000111..=1800000113).contains(&quest)
+            })
+            .count();
+        assert!(count >= 3, "{table}: {count}");
+    }
+    let library = story_dlc::mount(&config)?.context("mounted test DLC")?;
+    let overlay: Value = library.overlay()?.into();
+    for i in 0..3 {
+        let q = 1800000111_i64 + i;
+        let wrapper = rows(&overlay, "npcFollower")?
+            .iter()
+            .find(|r| r["questId"] == q)
+            .context("guest wrapper")?;
+        let slots: Vec<_> = (1..=6).map(|slot| json!({
+            "id":slot,"initPos":slot,"userSvtId":0,"svtId":0,
+            "userSvtEquipIds":[],"svtEquipIds":[],
+            "isFollowerSvt":slot==1,
+            "npcFollowerSvtId":if slot==1 { wrapper["leaderSvtId"].clone() } else { json!(0) },
+            "equipTarget2SkillChange":0
+        })).collect();
+        let deck = json!({"svts":slots,"userEquipId":0,"waveSvts":[]});
+        let form = |deck: &Value| -> Result<Value> {
+            Ok(json!({
+                "questId":q,"phase":1,"eventId":0,"restartWave":0,
+                "deckInfo":STANDARD.encode(lsg_crypto_codec::msgpack_encode(deck)?),
+                "grandSvtInfo":STANDARD.encode(lsg_crypto_codec::msgpack_encode(&json!([]))?)
+            }))
+        };
+        let mut forged = deck.clone();
+        forged["svts"][0]["userSvtId"] = json!(42);
+        let bad = app
+            .clone()
+            .oneshot(super::super::request(
+                &who,
+                "/eventDeck/setup",
+                form(&forged)?,
+                &format!("forged-{i}"),
+                false,
+            )?)
+            .await?;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        call(
+            &app,
+            super::super::request(
+                &who,
+                "/eventDeck/setup",
+                form(&deck)?,
+                &format!("deck-{i}"),
+                false,
+            )?,
+        )
+        .await?;
+        let mut setup = json!({"appVer":"1.0","dataVer":1});
+        for key in battle_engine::SCALARS {
+            setup[*key] = json!(0);
+        }
+        for key in battle_engine::LISTS {
+            setup[*key] = json!([]);
+        }
+        for key in battle_engine::MAPS {
+            setup[*key] = json!({});
+        }
+        setup["questId"] = json!(q);
+        setup["questPhase"] = json!(1);
+        let packet = exchange(
+            &app,
+            super::super::request(&who, "/battle/setup", setup, &format!("setup-{i}"), false)?,
+        )
+        .await?;
+        let battle = &packet["cache"]["replaced"]["battle"][0];
+        assert_eq!(battle["questId"], q);
+        call(
+            &app,
+            super::super::request(
+                &who,
+                "/battle/result",
+                fixture_result(battle, 1)?,
+                &format!("result-{i}"),
+                false,
+            )?,
+        )
+        .await?;
+    }
+    assert_eq!(before, fs::read(runtime)?);
+    Ok(())
+}
+
 #[test]
 fn rewind_after_combat_preserves_the_won_encounter() -> Result<()> {
     let tmp = tempfile::tempdir()?;

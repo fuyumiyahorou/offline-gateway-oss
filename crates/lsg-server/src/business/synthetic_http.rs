@@ -8,9 +8,14 @@ fn profile(root: &Path) -> Result<Config> {
     c.business.slots.clear();
     c.business.economy = "canonical".into();
     let mut master = crate::synthetic::master();
-    master["mstQuest"] = json!([{"id":1000000,"type":1,"flag":0}]);
+    master["mstQuest"] = json!([{"id":1000000,"spotId":1,"type":1,"flag":0}]);
     master["mstQuestPhase"] =
         json!([{"questId":1000000,"phase":1,"script":{},"friendshipExp":0,"playerExp":0}]);
+    master["mstStage"] = json!([{"questId":1000000,"questPhase":1,"wave":1,
+        "bgId":100,"bgmId":0,"script":{}}]);
+    master["mstTreasureDevice"] = json!([{"id":8,"name":"Sample effect"}]);
+    master["mstClass"] = json!([{"id":1,"individuality":0}]);
+    master["mstSkill"] = json!([]);
     for (q, spot, war) in [(51, 1, 1001), (52, 2, 1003)] {
         master["mstSpot"]
             .as_array_mut()
@@ -33,7 +38,8 @@ fn profile(root: &Path) -> Result<Config> {
     }
     master["mstShop"] = json!([{"id":7,"baseShopId":7,"eventId":0,"shopType":13,"openedAt":1,"closedAt":4102444800_i64,"prices":[1],"payType":2,"purchaseType":10,"limitNum":1,"setNum":5}]);
     master["mstItem"] = json!([{"id":16,"type":2,"maxNum":9999},{"id":42,"type":2,"maxNum":9999},{"id":4001,"type":2,"maxNum":9999}]);
-    master["mstSvt"] = json!([{"id":77,"type":1,"classId":1,"flag":0,"name":"Sample"}]);
+    master["mstSvt"] = json!([{"id":77,"type":1,"classId":1,"flag":0,"name":"Sample",
+        "battleName":"Sample","individuality":[],"classPassive":[],"deathRate":0}]);
     master["mstSvtLimit"] = json!([{"svtId":77,"limitCount":0,"hpBase":10,"atkBase":10,"hpMax":20,"atkMax":20,"rarity":5,"lvMax":10}]);
     master["mstSvtCoin"] = json!([{"svtId":77,"summonNum":1}]);
     master["mstConstant"]
@@ -60,7 +66,8 @@ fn profile(root: &Path) -> Result<Config> {
     master["mstShop"].as_array_mut().unwrap().push(json!({"id":8,"baseShopId":8,"eventId":0,"shopType":13,"openedAt":1,"closedAt":4102444800_i64,"prices":[1],"payType":2,"purchaseType":4,"targetIds":[77],"limitNum":2,"setNum":1,"defaultLimitCount":0}));
     for sid in 78..=82 {
         master["mstSvt"].as_array_mut().unwrap().push(
-            json!({"id":sid,"type":if sid<80{1}else{6},"classId":1,"flag":0,"name":"Sample"}),
+            json!({"id":sid,"type":if sid<80{1}else{6},"classId":1,"flag":0,"name":"Sample",
+                "battleName":"Sample","individuality":[],"classPassive":[],"deathRate":0}),
         );
         master["mstSvtLimit"].as_array_mut().unwrap().push(
             json!({"svtId":sid,"limitCount":0,"hpBase":10,"atkBase":10,"hpMax":20,"atkMax":20,"rarity":3,"lvMax":10}),
@@ -109,11 +116,18 @@ fn profile(root: &Path) -> Result<Config> {
     };
     insert("meta", json!("summon"), serde_json::to_value(catalog)?)?;
     let battle = json!({
- "runtime":{"catalog":{"groups":{}},"templates":{"setup_battle":{"battleInfo":{"raidInfo":null,"startRaidInfo":null,"superBossInfo":null}},"result_success":{}},"release":{},
+ "runtime":{"catalog":{"groups":{}},"templates":{"setup_battle":{"battleInfo":{"raidInfo":null,"startRaidInfo":null,"superBossInfo":null,"myDeck":{"svts":[{"id":1,"initPos":1,"uniqueId":1,"userSvtId":0,"userSvtEquipIds":[]}]}}},"result_success":{}},"release":{},
  "teaching_battles":{"models":[{"key":[1000000,1],"AP_policy":{},"narrative_links":[],"dream_party":{"myDeck":{"svts":[]},"userSvt":[],"userEquipId":0}}]}},
  "drops":{"items":[],"servants":[],"aliases":{}},"chest":{},"pin":digest(&raw),"ap_quote_source_pin":"",
  "post_missions":{"details":[],"servants":{},"ember_cards":[]},"boosted":false,"difficulty":"normal"});
     insert("meta", json!("battle"), battle)?;
+    for sid in [77, 78] {
+        insert(
+            "battle_runtime_named",
+            json!(format!("Servants/{sid}")),
+            json!({"name":format!("Servants/{sid}"),"bytes":1,"sha256":"0".repeat(64)}),
+        )?;
+    }
     let coordinate = json!(["pre-russia", 1000000, 1, 0]);
     for key in ["battle_catalog_entries", "battle_runtime_phase_resources"] {
         insert("keys", json!(key), json!([coordinate]))?;
