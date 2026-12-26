@@ -169,7 +169,13 @@ impl Gateway {
             (1..=128).contains(&key.len()) && number(fields, "questPhase")? == 1,
             "invalid encounter"
         );
-        let locked = lib.battle(q).filter(|b| b.locked());
+        let locked = lib
+            .battle(q)
+            .filter(|b| b.locked())
+            .map(|b| -> Result<_> {
+                Ok((b, lib.source(q).context("missing fixed encounter source")?))
+            })
+            .transpose()?;
         let mut normalized;
         let fields = if locked.is_some() {
             locked_setup(fields)?;
@@ -210,7 +216,7 @@ impl Gateway {
                     selection: selection.as_ref(),
                 },
                 None,
-                locked.map(|b| (q, b)),
+                locked.map(|(b, source)| (q, b, source)),
             )?;
             let battle = &mut shadow["battle"][0];
             battle["questId"] = json!(q);

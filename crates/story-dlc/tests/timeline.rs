@@ -46,6 +46,28 @@ fn timed_media_and_explicit_line_breaks() -> anyhow::Result<()> {
 }
 
 #[test]
+fn expanded_reserved_cues_keep_the_full_effect_sheet() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fixture(
+        root,
+        json!([
+            {"op":"sound","kind":"bgm","at":0,"file":"click.wav","cue":"BGM_EVENT_91234"},
+            {"op":"sound","kind":"se","at":0,"file":"click.wav","cue":"91234_switchtest"},
+            {"op":"sound","kind":"se","at":0,"file":"click.wav","cue":"AA_switchtest"},
+            {"op":"stop_bgm","at":1,"cue":"BGM_EVENT_91234"}
+        ]),
+    )?;
+    let pack = story_dlc::compile(root, &root.join("out"))?;
+    let avg = fs::read_to_string(pack.join("avg/0190080010.txt"))?;
+    assert!(avg.contains("[bgm BGM_EVENT_91234 0.1]"));
+    assert!(avg.contains("[cueSe SE_91234 91234_switchtest]"));
+    assert!(avg.contains("[cueSe SE_AA AA_switchtest]"));
+    assert!(avg.contains("[bgmStop BGM_EVENT_91234 0.1]"));
+    Ok(())
+}
+
+#[test]
 fn external_sound_settings_roundtrip() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();

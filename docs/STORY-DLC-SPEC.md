@@ -476,9 +476,12 @@ available through avg.bgm and avg.se. The timeline sound operation
 uses an external file and a reserved cue. Music slots accept
 `BGM_EVENT_9` followed by two to four digits, or `BGM_EVENT_` followed
 by one uppercase letter and two uppercase letters or digits. Effects use
-`9` followed by one uppercase letter or digit, or `9` followed by two to
-four digits, then an underscore and ten ASCII identifier characters.
-Each SE prefix owns one sheet. The builder rejects a path or name hash
+`9` followed by one uppercase letter or digit, any uppercase letter followed
+by an uppercase letter or digit, or `9` followed by two to four digits, then
+an underscore and ten ASCII identifier characters. Each SE prefix owns one
+sheet. The fixed-width letter ranges fit the local single-cue template;
+longer numeric names require a provider template with matching name width.
+The builder rejects a path or name hash
 already present in the native asset index.
 
 The builder converts the input to stereo 44100 Hz HCA. A sound timeline event
@@ -518,6 +521,17 @@ stream, validates the cue and waveform IDs, and emits encrypted HCA.
 The compiler adds `[voiceStop <bank>_<cue>]` at each following dialogue page, including
 wrapped pages and the end of a scene. A new voice event first stops the
 previous cue. Voice packaging is opt-in via `--experimental-audio`.
+
+For independent per-scene banks, run `python scripts/story_voice_banks.py
+<input-ir> <fresh-output-ir> --first-bank 900100` before compiling. It copies
+assets unchanged and assigns each scene and voice family a fresh bank with
+dense `0_B000` or `0_V000` cue names. The original IR is left intact. A
+provider whose local ACB template has more rows than a scene uses can pass
+`--voice-template-count <rows>` to `story_overlay.py`; the packer fills unused
+rows with generated silence and validates the full
+Cue → Sequence → Track → Synth → Waveform mapping. Only the dense cues
+present in the compiled script are played. Keep generated bank IDs clear of
+other DLC and native routes; the overlay builder checks route collisions.
 
 The same compiled DLC can contain over 1000 short scenes; IDs and source
 quest bindings remain per scene. Runtime battle and NPC rows are projected

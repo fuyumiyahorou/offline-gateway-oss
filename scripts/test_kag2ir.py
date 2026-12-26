@@ -89,6 +89,32 @@ Two[p]
                 with self.subTest(op=op, args=args), self.assertRaises(ValueError):
                     kag2ir.Importer.event(None, op, args)
 
+    def test_extended_audio_and_voice_tags(self):
+        (self.src/"story.ks").write_text("""*start
+@bgm cue=BGM_EVENT_91234 storage=music.wav
+@se cue=AA_switchtest storage=click.wav
+@voice bank=900123 cue=0_B000 storage=voice.wav
+One[p]
+@voice bank=900123 cue=0_B001 storage=voice.wav
+Two[p]
+@stopbgm cue=BGM_EVENT_91234
+""", "utf8")
+        (self.src/"hooks.json").write_text('{"start":{"ending_id":"done"}}', "utf8")
+        for name in ("music.wav", "click.wav", "voice.wav"):
+            (self.src/name).write_bytes(name.encode())
+        scene = self.compile()["scenes"][0]
+        events = scene["timeline"]
+        self.assertEqual([event["op"] for event in events],
+                         ["sound", "sound", "voice", "voice", "stop_bgm"])
+        self.assertEqual(events[2]["bank"], 900123)
+        self.assertEqual(events[3]["cue"], "0_B001")
+        self.assertEqual(events[1]["cue"], "AA_switchtest")
+        for args in ({"bank":"900123", "cue":"0_B000", "other":"x"},
+                     {"bank":"0900123", "cue":"0_B000"},
+                     {"bank":"900123", "cue":"0_B01"}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                kag2ir.Importer.event(None, "voice", args)
+
     def test_conditions_and_pages(self):
         (self.src/"a.ks").write_text("""*start|Rise
 #Guide

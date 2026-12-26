@@ -3384,7 +3384,7 @@ impl Engine {
         counters: &mut BTreeMap<String, i64>,
         request: Setup<'_>,
         chapter: Option<&parallel_replay::Chapter>,
-        locked: Option<(u32, &story_dlc::Battle)>,
+        locked: Option<(u32, &story_dlc::Battle, u32)>,
     ) -> Result<BTreeMap<String, String>> {
         let replay = chapter.is_some();
         let Setup {
@@ -3404,12 +3404,12 @@ impl Engine {
         let branch = self.branch(master, parent, p, variant, number(fields, "questSelect")?)?;
         let q = branch.map_or(parent, |b| b.child);
         let extended = self.runtime.extended(q, p, variant);
-        let kind = if locked.is_some() {
+        let kind = if let Some((_, _, source)) = locked {
             ensure!(
                 q == parent && p == 1 && variant == 0,
                 "fixed encounter source coordinate"
             );
-            "pre-russia"
+            self.runtime.encounter_kind(i64::from(source), p, variant)?
         } else if let Some(model) = extended {
             let admission = self
                 .runtime
@@ -3457,12 +3457,16 @@ impl Engine {
             bail!("battle admission policy not migrated for this quest")
         };
         ensure!(
-            kind != "welfare" || self.boosted,
+            locked.is_some() || kind != "welfare" || self.boosted,
             "welfare quests require boosted economy"
         );
-        let entry = self
-            .runtime
-            .encounter(kind, q, p, number(fields, "enemySelect")?)?;
+        // A mounted locked-NPC quest is not present in the immutable source
+        // encounter catalog. Use its authored source as the ordinary template;
+        // the projected quest and frozen party replace its identity below.
+        let catalog_quest = locked.map_or(q, |(_, _, source)| i64::from(source));
+        let entry =
+            self.runtime
+                .encounter(kind, catalog_quest, p, number(fields, "enemySelect")?)?;
         let main = if let Some(model) = extended {
             Some(&model.core)
         } else if kind == "pre-russia" && battle_main::applies(master, q)? {
@@ -3474,15 +3478,19 @@ impl Engine {
         } else {
             None
         };
-        self.runtime
-            .phase_resource_proof(kind, q, p, number(fields, "enemySelect")?)?;
+        self.runtime.phase_resource_proof(
+            kind,
+            catalog_quest,
+            p,
+            number(fields, "enemySelect")?,
+        )?;
         for name in ["itemId", "boostId", "restartWave"] {
             ensure!(
                 number(fields, name)? == 0,
                 "unsupported native consumable or restart"
             );
         }
-        let history = if kind == "history" {
+        let history = if locked.is_none() && kind == "history" {
             event_party::history::load(master, tables, (q, p), at)?
         } else {
             None
@@ -3558,7 +3566,7 @@ impl Engine {
         {
             chapter_party::require_owned_starting_row(deck)?;
         }
-        let fragment = if let Some((id, encounter)) = locked {
+        let fragment = if let Some((id, encounter, _)) = locked {
             ensure!(
                 extended.is_none()
                     && main.is_none()
@@ -3679,7 +3687,8 @@ impl Engine {
                 .unwrap_or(&entry["quest"]["flag"])
                 .clone();
         }
-        if let Some((_, encounter)) = locked {
+        if let Some((_, encounter, _)) = locked {
+            battle["questId"] = json!(q);
             battle["questFlag"] = json!(285212704);
             if !encounter.waves.is_empty() {
                 dlc_battle::waves(master, &mut battle, encounter)?;

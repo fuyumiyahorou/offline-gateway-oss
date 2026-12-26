@@ -98,7 +98,9 @@ fn valid_se(cue: &str) -> bool {
             && name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-            && (stem.len() == 2 && stem.starts_with('9') && stem.as_bytes()[1].is_ascii_uppercase()
+            && (stem.len() == 2
+                && (stem.starts_with('9') || stem.as_bytes()[0].is_ascii_uppercase())
+                && stem.as_bytes()[1].is_ascii_alphanumeric()
                 || stem.strip_prefix('9').is_some_and(|digits| {
                     (1..=4).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit())
                 }))
@@ -238,7 +240,7 @@ impl Cue {
                 // External effect sheets are not searched by the resident se command.
                 lines.push(match kind {
                     Sound::Bgm => format!("[bgm {cue} 0.1]"),
-                    Sound::Se => format!("[cueSe SE_{} {cue}]", &cue[..2]),
+                    Sound::Se => format!("[cueSe SE_{} {cue}]", cue.split_once('_').unwrap().0),
                 });
             }
         }

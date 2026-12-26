@@ -410,6 +410,19 @@ impl Runtime {
     pub fn encounter(&self, kind: &str, quest: i64, phase: i64, variant: i64) -> Result<&Value> {
         self.catalog.encounter(kind, quest, phase, variant)
     }
+    pub fn encounter_kind(&self, quest: i64, phase: i64, variant: i64) -> Result<&str> {
+        let mut matches = self
+            .phase_resources
+            .keys()
+            .filter(|(_, q, p, v)| (*q, *p, *v) == (quest, phase, variant))
+            .map(|(kind, _, _, _)| kind.as_str());
+        let kind = matches
+            .next()
+            .context("source encounter missing from pinned catalog")?;
+        ensure!(matches.next().is_none(), "ambiguous source encounter kind");
+        self.catalog.encounter(kind, quest, phase, variant)?;
+        Ok(kind)
+    }
     pub(super) fn main_battles(&self) -> Result<&battle_main::Catalog> {
         self.main_battles
             .as_ref()

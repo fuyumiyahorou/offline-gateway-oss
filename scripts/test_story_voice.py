@@ -45,21 +45,37 @@ def utf(columns, rows, extra_strings=()):
 
 def voice_template(count):
     old = b"Servants_800000"
-    cues = utf([("Length", 4)], [{"Length": 0} for _ in range(count)])
+    cues = utf([("CueId", 4), ("ReferenceType", 0), ("ReferenceIndex", 2),
+                ("Length", 4)],
+               [{"CueId": i, "ReferenceType": 3, "ReferenceIndex": i,
+                 "Length": 0} for i in range(count)])
     names = utf([("CueIndex", 2), ("CueName", 10)],
                 [{"CueIndex": i, "CueName": f"0_B{i:03d}"} for i in range(count)])
     waves = utf([("NumChannels", 0), ("StreamAwbId", 2),
                  ("NumSamples", 4), ("LoopFlag", 0)],
                 [{"NumChannels": 1, "StreamAwbId": i,
                   "NumSamples": 0, "LoopFlag": 1} for i in range(count)])
+    sequences = utf([("NumTracks", 2), ("TrackIndex", 11)],
+                    [{"NumTracks": 1, "TrackIndex": i.to_bytes(2, "big")}
+                     for i in range(count)])
+    tracks = utf([("EventIndex", 2)], [{"EventIndex": i} for i in range(count)])
+    events = utf([("Command", 11)],
+                 [{"Command": bytes(5) + i.to_bytes(2, "big") + bytes(3)}
+                  for i in range(count)])
+    synths = utf([("ReferenceItems", 11)],
+                 [{"ReferenceItems": b"\0\1" + i.to_bytes(2, "big")}
+                  for i in range(count)])
     header_size = 16 + count*2 + (count+1)*4 + 2
     awb_header = utf([("Header", 11)], [{"Header": bytes(header_size)}])
     awb_hash = utf([("Hash", 11)], [{"Hash": bytes(16)}])
     acb = utf([("AcbVolume", 8), ("CueTable", 11), ("CueNameTable", 11),
-               ("WaveformTable", 11), ("StreamAwbAfs2Header", 11),
-               ("StreamAwbHash", 11)],
+               ("WaveformTable", 11), ("SequenceTable", 11),
+               ("TrackTable", 11), ("TrackEventTable", 11), ("SynthTable", 11),
+               ("StreamAwbAfs2Header", 11), ("StreamAwbHash", 11)],
               [{"AcbVolume": 1.0, "CueTable": cues, "CueNameTable": names,
-                "WaveformTable": waves, "StreamAwbAfs2Header": awb_header,
+                "WaveformTable": waves, "SequenceTable": sequences,
+                "TrackTable": tracks, "TrackEventTable": events,
+                "SynthTable": synths, "StreamAwbAfs2Header": awb_header,
                 "StreamAwbHash": awb_hash}], [old])
     acb_start, acb_size, awb_start, awb_size = 4096, 8192, 14336, 4096
     if len(acb) > acb_size:
@@ -94,7 +110,38 @@ class FictionalProvider:
         return voice_template(count)
 
 
+class BrokenGraphProvider:
+    @staticmethod
+    def voice_layout(count):
+        layout = voice_template(count)
+        buf = layout[0]
+        root = story_sound.VoiceUtf(buf, layout[2])
+        sequence = root.child("SequenceTable")
+        pos, _ = sequence.blob("TrackIndex", 1)
+        buf[pos:pos+2] = (0).to_bytes(2, "big")
+        return layout
+
+
 class VoiceTests(unittest.TestCase):
+    def test_pads_sparse_provider_capacity_with_generated_silence(self):
+        key = story_sound.HcaKey(0x0123456789ABCDEF, 0x1234)
+        voices = [(f"0_B{i:03d}", tone(330+i*110), 0.8) for i in range(2)]
+        cpk = story_sound.pack_voices(FictionalProvider, "Servants_900123",
+                                      voices, hca_key=key, template_count=4)
+        root = story_sound.VoiceUtf(bytearray(cpk[4096:4096+8192]), 0)
+        names, waves = root.child("CueNameTable"), root.child("WaveformTable")
+        self.assertEqual(names.count, 4)
+        self.assertEqual(names.string(names.value("CueName", 3, 10)), "0_B003")
+        self.assertGreater(waves.value("NumSamples", 3, 4), 0)
+        self.assertEqual(struct.unpack_from("<I", cpk, 14336+8)[0], 4)
+
+    def test_rejects_broken_sequence_mapping(self):
+        key = story_sound.HcaKey(0x0123456789ABCDEF, 0x1234)
+        voices = [(f"0_B{i:03d}", tone(330+i*110), 0.8) for i in range(3)]
+        with self.assertRaisesRegex(ValueError, "sequence track"):
+            story_sound.pack_voices(BrokenGraphProvider, "Servants_900123",
+                                    voices, hca_key=key)
+
     def test_three_generated_cues_in_one_expanded_cpk(self):
         key = story_sound.HcaKey(0x0123456789ABCDEF, 0x1234)
         voices = [(f"0_B{i:03d}", tone(330+i*110), 0.8) for i in range(3)]

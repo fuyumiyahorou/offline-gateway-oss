@@ -140,6 +140,20 @@ class Blank:
 
 
 class SoundTests(unittest.TestCase):
+    def test_fixed_width_expanded_reserved_names_pack(self):
+        key = story_sound.HcaKey(0x0123456789ABCDEF)
+        wav = BytesIO()
+        with wave.open(wav, "wb") as writer:
+            writer.setparams((2, 2, 44100, 0, "NONE", ""))
+            writer.writeframes(probe(TONES))
+        source = wav.getvalue()
+        for cue, sheet in (("BGM_EVENT_A00", "BGM_EVENT_A00"),
+                           ("AA_switchtest", "SE_AA")):
+            with self.subTest(cue=cue):
+                cpk = story_sound.pack(Blank, cue, sheet, source, hca_key=key)
+                self.assertIn(cue.encode(), cpk[:14336])
+                self.assertGreater(story_sound.sample_count(extract(cpk)), 0)
+
     def test_fictional_long_loop_expands_cpk(self):
         # Generated signal and fictional key: exercise long stream, loop and gain together.
         rate = 44100

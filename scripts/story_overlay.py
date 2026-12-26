@@ -23,7 +23,7 @@ def reserved_bgm(cue):
 
 
 def reserved_se(cue):
-    return bool(re.fullmatch(r"9[A-Z0-9]_[a-zA-Z0-9_-]{10}|9[0-9]{2,4}_[a-zA-Z0-9_-]{10}", cue))
+    return bool(re.fullmatch(r"(?:9[A-Z0-9]|[A-Z][A-Z0-9]|9[0-9]{2,4})_[a-zA-Z0-9_-]{10}", cue))
 
 
 def native_audio_paths(index, decode):
@@ -130,7 +130,8 @@ def scripts(codec, base, additions):
 
 
 def build(codec, output, packs, banners, *, experimental_audio=False,
-          hca_key_file=None, audio_codec="hca", acb_volume=1.0, bgm_gain_db=0.0):
+          hca_key_file=None, audio_codec="hca", acb_volume=1.0, bgm_gain_db=0.0,
+          voice_template_count=None):
     from story_sound import input_level
     input_level(1.0, bgm_gain_db)
     require(bgm_gain_db == 0 or audio_codec == "hca", "BGM attenuation requires HCA")
@@ -163,7 +164,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                     cue = event["cue"]
                     bgm = event["kind"] == "bgm"
                     require(reserved_bgm(cue) if bgm else reserved_se(cue), "reserved cue required")
-                    sheet = cue if bgm else "SE_" + cue[:2]
+                    sheet = cue if bgm else "SE_" + cue.split("_", 1)[0]
                     path = ("Audio/Bgm/" if bgm else "Audio/") + sheet + ".cpk.bytes"
                     item = (cue, sheet, local("assets/" + event["file"]),
                             input_level(event.get("input_gain", 1.0), bgm_gain_db if bgm else 0.0),
@@ -233,7 +234,8 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
             sheet = path.removeprefix("Audio/").removesuffix(".cpk.bytes")
             routes[path] = codec.name_hash(path)
             result[path] = pack_voices(codec, sheet, list(cues.values()),
-                                       hca_key=hca_key, acb_volume=acb_volume)
+                                       hca_key=hca_key, acb_volume=acb_volume,
+                                       template_count=voice_template_count)
     if images:
         from story_images import bundle
         for path, data in images.items():
@@ -268,8 +270,11 @@ if __name__ == "__main__":
                         help="diagnostic ACB gain in (0, 1]; ADX may need a low value")
     parser.add_argument("--bgm-gain-db", type=float, default=0.0,
                         help="external HCA music attenuation in dB, -96 to 0 (default 0)")
+    parser.add_argument("--voice-template-count", type=int,
+                        help="pad scene voice banks to this provider template row count")
     args = parser.parse_args()
     import story_resource_provider
     build(story_resource_provider, args.output, args.packs, dict(args.banner),
           experimental_audio=args.experimental_audio, hca_key_file=args.hca_key_file,
-          audio_codec=args.audio_codec, acb_volume=args.acb_volume, bgm_gain_db=args.bgm_gain_db)
+          audio_codec=args.audio_codec, acb_volume=args.acb_volume, bgm_gain_db=args.bgm_gain_db,
+          voice_template_count=args.voice_template_count)

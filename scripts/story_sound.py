@@ -7,6 +7,7 @@ import re
 import struct
 import subprocess
 from array import array
+from io import BytesIO
 from pathlib import Path
 import tempfile
 import wave
@@ -564,20 +565,30 @@ def _voice_awb(streams, subkey):
     return bytes(bank), bytes(bank[:header_size+2])
 
 
-def pack_voices(codec, sheet, voices, *, hca_key, acb_volume=1.0):
+def pack_voices(codec, sheet, voices, *, hca_key, acb_volume=1.0,
+                template_count=None):
     """Fill a local multi-cue mono template with generated, encrypted streams.
 
     The BYO provider supplies voice_layout(count): (CPK bytes, old sheet name,
     ACB offset, ACB size, AWB offset, AWB size). Its ACB must have exactly
     count cue, cue-name and waveform rows. All AWB streams are replaced.
     """
+    voices = list(voices)
     if hca_key is None or not 0 < acb_volume <= 1:
         raise ValueError("voice HCA key and volume required")
     if not voices or len({row[0] for row in voices}) != len(voices):
         raise ValueError("duplicate or empty voice cue list")
     if not sheet.isascii() or not sheet.replace("_", "").isalnum():
         raise ValueError("invalid voice sheet")
-    template, old, acb_start, acb_size, awb_start, awb_size = codec.voice_layout(len(voices))
+    count = len(voices) if template_count is None else template_count
+    if not isinstance(count, int) or not len(voices) <= count <= 65535:
+        raise ValueError("voice template capacity")
+    if count > len(voices):
+        prefix = voices[0][0][:3]
+        if prefix not in ("0_B", "0_V") or any(
+                cue != f"{prefix}{i:03d}" for i, (cue, _, _) in enumerate(voices)):
+            raise ValueError("padded voice bank requires dense cues from zero")
+    template, old, acb_start, acb_size, awb_start, awb_size = codec.voice_layout(count)
     if not isinstance(old, bytes) or len(old) != len(sheet) or old == sheet.encode():
         raise ValueError("incompatible voice sheet template")
     original = bytes(template)
@@ -589,13 +600,25 @@ def pack_voices(codec, sheet, voices, *, hca_key, acb_volume=1.0):
         raise ValueError("unsupported voice CPK layout")
     streams = [encode(data, hca_key=hca_key, input_gain=gain, channels=1)
                for _, data, gain in voices]
+    if count > len(voices):
+        filler = BytesIO()
+        with wave.open(filler, "wb") as writer:
+            writer.setparams((1, 2, 44100, 0, "NONE", ""))
+            writer.writeframes(bytes(4410 * 2))
+        silence = encode(filler.getvalue(), hca_key=hca_key, channels=1)
+        for i in range(len(voices), count):
+            voices.append((f"{prefix}{i:03d}", None, 1.0))
+            streams.append(silence)
     bank, header = _voice_awb(streams, hca_key.subkey)
     acb = bytearray(original[acb_start:acb_start+acb_size])
     root = VoiceUtf(acb, 0)
     cues, names, waves = (root.child(name) for name in
                           ("CueTable", "CueNameTable", "WaveformTable"))
-    count = len(voices)
-    if (cues.count, names.count, waves.count) != (count, count, count):
+    sequences, tracks, events, synths = (root.child(name) for name in
+                                         ("SequenceTable", "TrackTable",
+                                          "TrackEventTable", "SynthTable"))
+    if (cues.count, names.count, waves.count, sequences.count, tracks.count,
+            events.count, synths.count) != (count,) * 7:
         raise ValueError("voice template cue count differs")
     if "LoopFlag" in waves.constants:
         waves.put_constant("LoopFlag", 0, 0)
@@ -614,6 +637,21 @@ def pack_voices(codec, sheet, voices, *, hca_key, acb_volume=1.0):
         if end-start != len(cue):
             raise ValueError("voice cue width differs from template")
         acb[start:end] = cue.encode("ascii")
+        if (cues.value("CueId", index, 4) != index
+                or cues.value("ReferenceType", index, 0) != 3
+                or cues.value("ReferenceIndex", index, 2) != index
+                or sequences.value("NumTracks", index, 2) != 1
+                or tracks.value("EventIndex", index, 2) != index):
+            raise ValueError("voice cue graph identity differs")
+        pos, size = sequences.blob("TrackIndex", index)
+        if size != 2 or acb[pos:pos+size] != index.to_bytes(2, "big"):
+            raise ValueError("voice sequence track differs")
+        pos, size = synths.blob("ReferenceItems", index)
+        if size != 4 or acb[pos:pos+size] != b"\0\1" + index.to_bytes(2, "big"):
+            raise ValueError("voice synth waveform differs")
+        pos, size = events.blob("Command", index)
+        if size != 10 or acb[pos+5:pos+7] != index.to_bytes(2, "big"):
+            raise ValueError("voice track command differs")
         if waves.value("NumChannels", index, 0) != 1 or waves.value("StreamAwbId", index, 2) != index:
             raise ValueError("voice waveform identity differs")
         samples = sample_count(streams[index])

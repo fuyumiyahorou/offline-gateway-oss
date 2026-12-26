@@ -197,17 +197,30 @@ class Importer:
                 raise ValueError("expected a single native cue identifier")
             return dict(op=op, cue=a["cue"])
         if op == "stopbgm":
-            if not re.fullmatch("BGM_EVENT_9[0-9]{2}", a.get("cue", "")):
+            if not re.fullmatch(r"BGM_EVENT_(?:9[0-9]{2,4}|[A-Z][A-Z0-9]{2})", a.get("cue", "")):
                 raise ValueError("reserved stop cue required")
             return dict(op="stop_bgm", cue=a["cue"])
         if op in ("bgm", "se"):
-            pattern = "BGM_EVENT_9[0-9]{2}" if op == "bgm" else "9[0-9]_[a-zA-Z0-9_-]{10}"
+            pattern = (r"BGM_EVENT_(?:9[0-9]{2,4}|[A-Z][A-Z0-9]{2})"
+                       if op == "bgm" else r"(?:9[A-Z0-9]|[A-Z][A-Z0-9]|9[0-9]{2,4})_[a-zA-Z0-9_-]{10}")
             if not re.fullmatch(pattern, a["cue"]):
                 raise ValueError("reserved audio cue required")
             file = self.asset(a["storage"])
             if not file.endswith((".wav", ".ogg", ".mp3")):
                 raise ValueError("invalid audio format")
             return dict(op="sound", kind=op, file=file, cue=a["cue"])
+        if op == "voice":
+            if (set(a) - {"bank", "cue", "storage"}
+                    or not re.fullmatch(r"[1-9][0-9]{5}", a.get("bank", ""))
+                    or not re.fullmatch(r"0_[BV][0-9]{3,5}", a.get("cue", ""))):
+                raise ValueError("invalid voice bank or cue")
+            event = dict(op="voice", bank=int(a["bank"]), cue=a["cue"])
+            if "storage" in a:
+                file = self.asset(a["storage"])
+                if not file.endswith((".wav", ".ogg", ".mp3")):
+                    raise ValueError("invalid voice audio format")
+                event["file"] = file
+            return event
         if op == "hide" or (op == "ch" and a.get("visible") == "false"):
             return dict(op="hide", position=a.get("pos", "center"))
         if op not in ("bg", "ch"):
