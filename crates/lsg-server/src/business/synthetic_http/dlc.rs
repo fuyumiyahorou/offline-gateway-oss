@@ -528,6 +528,93 @@ async fn three_locked_npc_battles_use_untouched_runtime_pack() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn thousand_native_rooms_mount_and_keep_an_early_flag() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (mut config, _) = registered(root).await?;
+    let runtime = root.join("pack/runtime_master.sqlite");
+    let before = fs::read(&runtime)?;
+    let input = root.join("many-rooms");
+    fs::create_dir(&input)?;
+    let scenes: Vec<_> = (0..1001)
+        .map(|i| {
+            let mut scene = json!({
+                "id":format!("room{i}"),
+                "spot_id":1_800_200_000+i,
+                "quest_id":1_800_202_000+i,
+                "script_id":1_800_204_000+i,
+                "dialogue":[format!("Room {i}.")],
+                "timeline":[{"at":0,"op":"native_bgm","cue":"BGM_EVENT_11"}]
+            });
+            if i == 0 {
+                scene["set_flags"] = json!({"early_trust":2});
+            }
+            if i == 1000 {
+                scene["require_flags"] = json!({"early_trust":2});
+                scene["ending_id"] = json!("complete");
+            } else {
+                scene["goto_scene"] = json!(format!("room{}", i + 1));
+            }
+            scene
+        })
+        .collect();
+    fs::write(
+        input.join("story.json"),
+        serde_json::to_vec(&json!({
+            "pack_id":"many-rooms","version":"1.0","title":"Many rooms",
+            "war_id":1_800_199_999,"native":{"script_base":1_910_000},
+            "scenes":scenes
+        }))?,
+    )?;
+    config
+        .business
+        .story_mounts
+        .push(story_dlc::compile(&input, &root.join("dlc"))?);
+    config
+        .business
+        .story_accounts
+        .insert("1".into(), digest(A.as_bytes()));
+    let library = story_dlc::mount(&config)?.context("large story mount")?;
+    let app = story_dlc::routes(Router::new(), library);
+    let projection: Value =
+        serde_json::from_slice(&request(&app, "/story-dlc/master", "", Value::Null, 200).await?)?;
+    assert_eq!(
+        projection["mstQuest"]
+            .as_array()
+            .context("quests")?
+            .iter()
+            .filter(|row| row["id"]
+                .as_i64()
+                .is_some_and(|id| (1_800_202_000..=1_800_203_000).contains(&id)))
+            .count(),
+        1001
+    );
+    let route = "/story-dlc/many-rooms/control";
+    let first: Value =
+        serde_json::from_slice(&request(&app, route, A, json!({"action":"view"}), 200).await?)?;
+    assert_eq!(first["run"]["scene"], "room0");
+    for revision in 0..1000 {
+        let data: Value = serde_json::from_slice(
+            &request(
+                &app,
+                route,
+                A,
+                json!({"action":"advance","revision":revision}),
+                200,
+            )
+            .await?,
+        )?;
+        if revision == 999 {
+            assert_eq!(data["run"]["scene"], "room1000");
+            assert_eq!(data["run"]["flags"]["early_trust"], 2);
+            assert_eq!(data["endings"], json!(["complete"]));
+        }
+    }
+    assert_eq!(before, fs::read(runtime)?);
+    Ok(())
+}
+
 #[test]
 fn rewind_after_combat_preserves_the_won_encounter() -> Result<()> {
     let tmp = tempfile::tempdir()?;
