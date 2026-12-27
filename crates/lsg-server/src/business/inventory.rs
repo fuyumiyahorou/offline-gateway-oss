@@ -207,8 +207,8 @@ pub fn transfer(master: &Value, tables: &mut Value, path: &str, fields: &Fields)
             "protected storage card"
         );
         ensure!(
-            matches!(integer(row, "status")?, 0 | 16) && row["status2"] == 0,
-            "locked or protected storage status"
+            integer(row, "status")? & !0x11 == 0 && row["status2"] == 0,
+            "protected storage status"
         );
         ensure!(
             game["favoriteUserSvtId"] != *id && game["pushUserSvtId"] != *id,

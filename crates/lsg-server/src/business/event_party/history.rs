@@ -34,6 +34,12 @@ fn number_for(master: &Value, (q, p): (i64, i64)) -> Result<Option<i64>> {
     if flag & (1 << 24) == 0 && family.get("tokens").is_some() {
         return Ok(None);
     }
+    // Token exchanges strip useEventDeckNo from the client phase. The
+    // gateway isolates each saved row by quest instead of using the
+    // original shared event deck. Keep the raw number for intact scripts.
+    if family["tokens"].as_array().is_some_and(|v| !v.is_empty()) {
+        return Ok(Some(q));
+    }
     let number = phase["script"]["useEventDeckNo"].as_i64().unwrap_or(0);
     Ok(if number > 0 {
         Some(number)
@@ -138,6 +144,24 @@ pub(in crate::business) fn load(
 }
 
 impl Formation {
+    // A saved event party can repeat its last guest wrapper in the
+    // otherwise empty support selector. It is not an additional actor.
+    pub(in crate::business) fn matches_guest_hint(&self, fields: &Fields) -> bool {
+        ["followerType", "followerSupportDeckId", "followerClassId"]
+            .iter()
+            .all(|k| fields.get(k) == Some(&json!(0)))
+            && fields
+                .get("followerId")
+                .and_then(Value::as_i64)
+                .is_some_and(|id| {
+                    id > 0
+                        && self
+                            .fixed
+                            .iter()
+                            .any(|(_, w)| w["id"] == id && w["flag"] == 2)
+                })
+    }
+
     pub(in crate::business) fn has_npcs(&self) -> bool {
         !self.fixed.is_empty()
     }
@@ -180,6 +204,33 @@ impl Formation {
         Ok(fragment)
     }
 }
+pub(in crate::business) fn editor_row(
+    master: &Value,
+    t: &Value,
+    q: i64,
+    phase: i64,
+) -> Option<Value> {
+    let family = historical::family(master, q)?;
+    let explicit = training::list(master, "mstQuestPhase")
+        .find(|r| r["questId"] == q && r["phase"] == phase)?["script"]["useEventDeckNo"]
+        .as_i64()
+        .is_some_and(|v| v > 0);
+    if (explicit && family["tokens"].as_array().is_none_or(Vec::is_empty))
+        || matches!(family["tier"].as_str(), Some("T3" | "T4"))
+    {
+        return None;
+    }
+    // The projected phase has no explicit deck number. Keep the persistent
+    // rows quest-scoped, and mirror this edit to the native default slot.
+    let mut row = training::list(t, "userEventDeck")
+        .find(|r| {
+            r["deckNo"] == q && r["eventId"] == 0 && r["userId"] == t["userGame"][0]["userId"]
+        })?
+        .clone();
+    row["deckNo"] = json!(1);
+    Some(row)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +361,66 @@ mod tests {
         assert!(!historical::ordinary_support(&m, 9, 3, true, 0));
         assert_eq!(number_for(&m, (9, 1))?, None);
         assert!(load(&m, &account(), (9, 2), 100)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn archived_editor_keeps_quest_number_after_script_projection() -> Result<()> {
+        let mut m = master();
+        m["_history"][0]["tokens"] = json!([42]);
+        let mut t = account();
+        save(&m, &mut t, &request(), 100)?;
+        assert_eq!(t["userEventDeck"][0]["deckNo"], 9);
+        assert_eq!(t["userEventDeck"][0]["deckInfo"], request().deck);
+        assert_eq!(load(&m, &t, (9, 1), 100)?.unwrap().fixed.len(), 2);
+        m["_history"][0]["tokens"] = json!([]);
+        assert_eq!(number_for(&m, (9, 1))?, Some(55));
+        Ok(())
+    }
+
+    #[test]
+    fn saved_story_guest_is_not_a_local_account() -> Result<()> {
+        let mut m = master();
+        m["npcFollower"][1]["id"] = json!(1002);
+        let mut t = account();
+        let mut fields: Fields = serde_json::from_value(
+            json!({"questId":9,"questPhase":1,"followerId":1002,"followerType":0,"followerClassId":0,"followerSupportDeckId":0}),
+        )?;
+        let check = |t: &Value, fields: &Fields| -> Result<bool> {
+            Ok(load(&m, t, (9, 1), 100)?.is_some_and(|h| h.matches_guest_hint(fields)))
+        };
+        assert!(!check(&t, &fields)?);
+        save(&m, &mut t, &request(), 100)?;
+        assert!(check(&t, &fields)?);
+        for (k, v) in [
+            ("followerType", 1),
+            ("followerId", 999),
+            ("followerClassId", 1),
+            ("followerSupportDeckId", 1),
+        ] {
+            let old = fields.insert(k.into(), json!(v)).unwrap();
+            assert!(!check(&t, &fields)?);
+            fields.insert(k.into(), old);
+        }
+        assert!(load(&m, &t, (9, 2), 100)?.is_none_or(|h| !h.matches_guest_hint(&fields)));
+        Ok(())
+    }
+
+    #[test]
+    fn default_editor_slot_is_local_to_the_response() -> Result<()> {
+        let mut m = master();
+        m["_history"][0]["tokens"] = json!([42]);
+        let mut t = account();
+        save(&m, &mut t, &request(), 100)?;
+        let r = editor_row(&m, &t, 9, 1).unwrap();
+        assert_eq!(r["deckNo"], 1);
+        assert_eq!(r["deckInfo"], request().deck);
+        assert_eq!(t["userEventDeck"][0]["deckNo"], 9);
+        assert!(editor_row(&m, &t, 10, 1).is_none());
+        m["_history"][0]["tokens"] = json!([]);
+        assert!(editor_row(&m, &t, 9, 1).is_none());
+        m["mstQuestPhase"][0]["script"] = json!({});
+        assert_eq!(editor_row(&m, &t, 9, 1).unwrap()["deckNo"], 1);
         Ok(())
     }
 }

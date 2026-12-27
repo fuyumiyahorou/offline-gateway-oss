@@ -120,6 +120,11 @@ fn friend_auto_sale_tracks_new_instances_and_only_enabled_ranks() -> Result<()> 
         for (i, r) in rows(&result, "gachaInfos")?.iter().enumerate() {
             let sold = enabled && matches!(i,5..=7|10..=12|15..=17);
             assert_eq!(r["sellQp"], i64::from(sold));
+            assert_eq!(
+                r["userSvtId"] == 0,
+                sold,
+                "only retained instances have a live id"
+            );
         }
     }
     assert_eq!(rows(&t, "userSvt")?.len(), 31);
@@ -433,18 +438,17 @@ fn every_small_number_can_be_free_assigned_or_locked() -> Result<()> {
             let transfer = move_card(&m, &mut moved, id, false);
             assert_eq!(
                 transfer.is_err(),
-                blocked,
+                blocked && !matches!(index, 42 | 47),
                 "transfer {index} {id}: {transfer:?}"
             );
             if !blocked {
                 covered.insert(id);
                 assert!(!has(&moved, id));
                 lock(&m, &mut moved, id, true, true)?;
-                assert!(move_card(&m, &mut moved, id, true).is_err());
-                lock(&m, &mut moved, id, true, false)?;
+
                 move_card(&m, &mut moved, id, true)?;
                 assert!(has(&moved, id));
-                lock(&m, &mut moved, id, false, true)?;
+
                 assert!(sell(&m, &mut moved, id).is_err());
                 lock(&m, &mut moved, id, false, false)?;
             }
@@ -643,5 +647,77 @@ fn imported_numbers_do_not_poison_draw_or_claim_counters() -> Result<()> {
     assert!(gacha::allocate(&t, &mut counters, false).is_err());
     counters.insert("alloc:command-code".into(), i64::MAX);
     assert!(friend_gacha::next_code(&t, &counters).is_err());
+    Ok(())
+}
+
+#[test]
+fn locked_storage_roundtrip_keeps_sale_and_feed_protection() -> Result<()> {
+    let m = master();
+    for index in [42, 47] {
+        let mut t = fixture(&m, &acquire(&m)?, 0)?;
+        let id = index as i64 + 1;
+        let original = t["userSvt"][index].clone();
+        move_card(&m, &mut t, id, false)?;
+        assert!(rows(&t, "userSvtStorage")?.contains(&original));
+        move_card(&m, &mut t, id, true)?;
+        assert!(rows(&t, "userSvt")?.contains(&original));
+        assert!(sell(&m, &mut t, id).is_err());
+        let last = rows(&t, "userSvt")?.len() - 1;
+        assert!(feed(&m, &mut t, last).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn friend_result_references_only_delivered_instances() -> Result<()> {
+    let m = master();
+    let entries:Vec<_>=(1..=21).map(|i|json!({"gift_id":i,"category":if i==21{"code"}else{"unit"},"object_id":if i==21{1}else{i},"weight":1})).collect();
+    let catalog: summon_rules::Catalog = serde_json::from_value(
+        json!({"format":"","master_sha256":"","definition_sha256":"","chapter_policy_sha256":"","b_entries":[],"chapter_pools":{},"event_pools":{},"pools":[],"friend_profiles":[{"active_svt4_ids":[100300],"entries":entries}]}),
+    )?;
+
+    for (count, index) in [(1, 0), (10, 1), (100, 4)] {
+        for ticket in 0..21 {
+            let mut t = account::blank(&m, 1, "000000001", AT)?;
+            let starter = account::card(&m, json!(1), 1, 1, AT)?;
+            rows_mut(&mut t, "userSvt")?.push(starter);
+            t["userGame"][0]["flag"] = json!(511);
+            t["tblUserGame"][0]["friendPoint"] = json!(50000);
+            let req = fields(
+                json!({"num":count,"shopIdIndex":index,"gachaId":1,"gachaSubId":0,"ticketItemId":0,"storyAdjustIds":[],"selectBonusList":[]}),
+            );
+            let out = friend_gacha::draw(
+                &m,
+                &catalog,
+                &mut t,
+                &mut BTreeMap::new(),
+                &req,
+                AT,
+                &mut |_| Ok(ticket),
+            )?;
+            let sold = matches!(ticket,5..=7|10..=12|15..=17);
+            let result = rows(&out, "gachaInfos")?;
+            assert_eq!(result.len(), count);
+            for info in result {
+                assert_eq!(info["sellQp"], i64::from(sold));
+                assert_eq!(info["userSvtId"] == 0, sold);
+                if !sold {
+                    let table = if ticket == 20 {
+                        "userCommandCode"
+                    } else {
+                        "userSvt"
+                    };
+                    assert!(
+                        rows(&t, table)?
+                            .iter()
+                            .any(|r| r["id"] == info["userSvtId"])
+                    );
+                }
+            }
+            if ticket == 5 {
+                assert_eq!(result[0]["isNew"], true);
+            }
+        }
+    }
     Ok(())
 }

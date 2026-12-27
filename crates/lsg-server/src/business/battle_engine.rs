@@ -171,6 +171,19 @@ fn unrelated_event_points_are_rejected() {
     assert!(!history_point(&master, 18, &gift).unwrap());
 }
 
+#[test]
+fn history_points_require_the_exact_family_gift() -> Result<()> {
+    let gift = json!({"id":40,"type":2,"objectId":21,"num":20});
+    let master = json!({"_history":[{"events":[9],"quests":[{"id":17}]}],
+        "mstGift":[gift],"mstItem":[{"id":21,"type":14,"eventId":9,"eventGroupId":0,"isPresent":false,"script":{"eventId":9}}]});
+    assert!(history_point(&master, 17, &gift)?);
+    assert!(historical::can_display("history", &gift));
+    let mut altered = gift;
+    altered["num"] = json!(30);
+    assert!(history_point(&master, 17, &altered).is_err());
+    Ok(())
+}
+
 fn progress_clear(
     master: &Value,
     tables: Value,
@@ -2929,15 +2942,16 @@ impl Engine {
         if let Some(model) = extended {
             model.validate_result(&battle, report)?;
         }
-        ensure!(
-            report["battleResult"] == 1
-                && (extended.is_some() || report["winResult"] == 1)
-                && report["elapsedTurn"].as_i64().is_some_and(|v| v > 0)
-                && (extended.is_some()
-                    || report["reachedWave"].as_u64()
-                        == Some(rows(&battle["battleInfo"], "enemyDeck")?.len() as u64)),
-            "native victory must reach complete battle"
-        );
+        let entry = self.runtime.encounter(
+            domain,
+            q,
+            p,
+            receipt
+                .get("enemy_select")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+        )?;
+        validate_win(master, entry, &battle, report, extended.is_some())?;
         ensure!(
             domain != "servant" || original.is_some(),
             "servant settlement requires a staged transaction"
@@ -2997,15 +3011,6 @@ impl Engine {
                 || domain == "pre-russia" && (pre_free(master, q)? || main.is_some()),
             "victory lifecycle requires its domain adapter"
         );
-        let entry = self.runtime.encounter(
-            domain,
-            q,
-            p,
-            receipt
-                .get("enemy_select")
-                .and_then(Value::as_i64)
-                .unwrap_or(0),
-        )?;
         let (qp, sources) = battle_rewards::compiled_bound(
             master,
             &self.runtime,
@@ -3310,6 +3315,10 @@ impl Engine {
         {
             personal_boss::victory(master, tables, &entry["phase"], q, p, at)?;
         }
+        let display: Vec<_> = display
+            .into_iter()
+            .filter(|gift| historical::can_display(domain, gift))
+            .collect();
         success["rewardInfos"] = json!(display);
         tables["battle"] = json!([]);
         // The child supplies combat data only. The client snapshot tracks parent progress.
@@ -3494,6 +3503,18 @@ impl Engine {
             event_party::history::load(master, tables, (q, p), at)?
         } else {
             None
+        };
+        let mut normalized;
+        let fields = if selection.is_none()
+            && history
+                .as_ref()
+                .is_some_and(|h| h.matches_guest_hint(fields))
+        {
+            normalized = fields.clone();
+            normalized.insert("followerId".into(), json!(0));
+            &normalized
+        } else {
+            fields
         };
         let event = self.servant_event(master, tables, q, p, variant)?;
         if let Some(selected) = selection {
@@ -4106,5 +4127,139 @@ fn campaign_item_alias_never_stacks() -> Result<()> {
     assert_eq!(reward_items(7, one.clone())?, one);
     assert!(reward_items(8, one).is_err());
     assert!(reward_items(-1, vec![]).is_err());
+    Ok(())
+}
+
+fn validate_win(
+    master: &Value,
+    entry: &Value,
+    battle: &Value,
+    report: &Value,
+    extended: bool,
+) -> Result<()> {
+    ensure!(
+        report["battleResult"] == 1 && report["elapsedTurn"].as_i64().is_some_and(|t| t > 0),
+        "victory and positive turn required"
+    );
+    if extended {
+        return Ok(());
+    } // Already checked against the compiled result contract.
+    let wave = report["reachedWave"].as_u64().context("victory wave")?;
+    let waves = rows(&battle["battleInfo"], "enemyDeck")?.len() as u64;
+    ensure!((1..=waves).contains(&wave), "victory wave bounds");
+    if report["winResult"] == 1 {
+        ensure!(wave == waves, "native victory must reach complete battle");
+        return Ok(());
+    }
+    ensure!(report["winResult"] == 2, "unsupported scripted result");
+    let stage = rows(&entry["nice"], "stages")?
+        .iter()
+        .find(|s| s["wave"] == wave)
+        .context("missing scripted wave")?;
+    let actions: BTreeSet<_> = rows(master, "mstAiAct")?
+        .iter()
+        .filter(|r| r["type"] == 90)
+        .filter_map(|r| r["id"].as_i64())
+        .collect();
+    let enemies = rows(stage, "enemies")?;
+    for table in ["mstAiField", "mstAi"] {
+        let mut roots: BTreeSet<i64> = if table == "mstAiField" {
+            training::list(stage, "fieldAis")
+                .filter_map(|a| a["id"].as_i64())
+                .collect()
+        } else {
+            enemies
+                .iter()
+                .filter_map(|e| e["ai"]["aiId"].as_i64())
+                .collect()
+        };
+        if roots.is_empty() {
+            continue;
+        }
+        let mut index = BTreeMap::<i64, Vec<&Value>>::new();
+        for a in rows(master, table)? {
+            if let Some(id) = a["id"].as_i64() {
+                index.entry(id).or_default().push(a);
+            }
+        }
+        let mut visited = BTreeSet::new();
+        while let Some(id) = roots.pop_first() {
+            if !visited.insert(id) {
+                continue;
+            }
+            for ai in index.get(&id).into_iter().flatten() {
+                // The client reports script completion, not a kill list.
+                // Do not credit the remaining enemies as defeated.
+                let valid = match ai["cond"].as_i64() {
+                    Some(78) => ai["vals"][0].as_i64().is_some_and(|limit| {
+                        limit > 0 && report["elapsedTurn"].as_i64().is_some_and(|n| n >= limit)
+                    }),
+                    // Target selectors are individualities. A named boss often
+                    // also carries its own servant ID as a trait.
+                    Some(-96) => training::list(ai, "vals").any(|v| {
+                        v.as_i64().is_some_and(|id| id > 0)
+                            && enemies.iter().any(|e| {
+                                e["svt"]["id"] == *v
+                                    || training::list(e, "traits").any(|t| t["id"] == *v)
+                            })
+                    }),
+                    Some(_) => true,
+                    None => false,
+                };
+                if !valid {
+                    continue;
+                }
+                if ai["aiActId"].as_i64().is_some_and(|a| actions.contains(&a)) {
+                    return Ok(());
+                }
+                // A successor cannot bypass its parent turn or target gate.
+                if let Some(next) = ai["avals"][0].as_i64().filter(|v| *v > 0) {
+                    roots.insert(next);
+                }
+            }
+        }
+    }
+    bail!("no matching scripted victory in this wave")
+}
+#[test]
+fn source_bound_scripted_victories() -> Result<()> {
+    let master = json!({"mstAiAct":[{"id":5,"type":90}],"mstAiField":[{"id":7,"aiActId":5,"cond":-96,"vals":[8]}],"mstAi":[]});
+    let entry =
+        json!({"nice":{"stages":[{"wave":1,"fieldAis":[{"id":7}],"enemies":[{"svt":{"id":8}}]}]}});
+    let battle = json!({"battleInfo":{"enemyDeck":[{}]}});
+    let mut report = json!({"battleResult":1,"winResult":2,"elapsedTurn":2,"reachedWave":1});
+    let check = |m: &Value, r: &Value| validate_win(m, &entry, &battle, r, false);
+    assert!(check(&json!({}), &report).is_err());
+    check(&master, &report)?;
+    let mut tagged = entry.clone();
+    tagged["nice"]["stages"][0]["enemies"][0] = json!({"svt":{"id":17},"traits":[{"id":8}]});
+    validate_win(&master, &tagged, &battle, &report, false)?;
+    tagged["nice"]["stages"][0]["enemies"][0]["traits"] = json!([{"id":9}]);
+    assert!(validate_win(&master, &tagged, &battle, &report, false).is_err());
+    let mut turns = master.clone();
+    turns["mstAiField"][0]["cond"] = json!(78);
+    turns["mstAiField"][0]["vals"] = json!([3]);
+    assert!(check(&turns, &report).is_err());
+    let mut chain = turns.clone();
+    chain["mstAiField"][0]["aiActId"] = json!(4);
+    chain["mstAiField"][0]["avals"] = json!([11]);
+    chain["mstAiField"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":11,"cond":0,"aiActId":5}));
+    assert!(check(&chain, &report).is_err());
+    report["elapsedTurn"] = json!(3);
+    check(&turns, &report)?;
+    check(&chain, &report)?;
+    for (k, v) in [
+        ("battleResult", 2),
+        ("reachedWave", 0),
+        ("reachedWave", 2),
+        ("winResult", 3),
+    ] {
+        let mut bad = report.clone();
+        bad[k] = json!(v);
+        assert!(check(&master, &bad).is_err());
+    }
     Ok(())
 }

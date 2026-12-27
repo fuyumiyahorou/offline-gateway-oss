@@ -618,7 +618,12 @@ impl Engine {
                 .collect(),
         );
         for (k,v) in json!({"battleId":0,"battleResult":1,"freeShopIds":[],"returnRarePriShopIds":[],"oldUserGame":t["userGame"],"oldUserQuest":t["userQuest"],"oldUserSvt":t["userSvt"],"oldUserSvtCollection":t["userSvtCollection"],"oldUserEquip":[],"phaseClearQp":0,"originalPhaseClearQp":0,"friendshipExpBase":0}).as_object().context("native narrative success")? {success[k]=v.clone();}
-        success["rewardInfos"]=json!(gifts.iter().filter(|g| !(domain=="servant" && g["type"]==8) && !boxed_card(g, &delivery)).map(|g| json!({"type":g["type"],"objectId":g["objectId"],"num":g["num"],"userSvtId":0,"isNew":false,"isGetEffect":false,"limitCount":g["limitCount"],"isSkipSvtDetail":false,"overwriteTitleSprite":null})).collect::<Vec<_>>());
+        let display_domain = if historical::family(master, q).is_some() {
+            "history"
+        } else {
+            domain
+        };
+        success["rewardInfos"]=json!(gifts.iter().filter(|g| visible_reward(display_domain,g,&delivery)).map(|g| json!({"type":g["type"],"objectId":g["objectId"],"num":g["num"],"userSvtId":0,"isNew":false,"isGetEffect":false,"limitCount":g["limitCount"],"isSkipSvtDetail":false,"overwriteTitleSprite":null})).collect::<Vec<_>>());
         Ok((
             after,
             nxt,
@@ -992,4 +997,25 @@ fn pending_cards_are_shown_only_in_the_present_box() {
     assert!(boxed_card(&json!({"type":1,"objectId":123}), &delivery));
     assert!(!boxed_card(&json!({"type":2,"objectId":123}), &delivery));
     assert!(!boxed_card(&json!({"type":1,"objectId":124}), &delivery));
+}
+
+fn visible_reward(domain: &str, g: &Value, delivery: &Value) -> bool {
+    // Costume unlocks are already recorded in the collection. Archived
+    // quests lack a live event context for the costume detail overlay.
+    historical::can_display(domain, g)
+        && !(domain == "servant" && g["type"] == 8)
+        && !boxed_card(g, delivery)
+}
+#[test]
+fn historical_costume_right_is_not_an_item_popup() {
+    let delivery =
+        json!({"costume_rights":{"rights":[{"granted":true,"gift":{"type":9,"objectId":712}}]}});
+    let right = &delivery["costume_rights"]["rights"][0]["gift"];
+    assert!(!visible_reward("history", right, &delivery));
+    assert!(visible_reward(
+        "history",
+        &json!({"type":2,"objectId":2}),
+        &delivery
+    ));
+    assert!(visible_reward("main", right, &delivery));
 }

@@ -352,3 +352,7 @@ fn recruitment_and_authored_copies_are_independent() -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) fn can_display(domain: &str, gift: &Value) -> bool {
+    domain != "history" || gift["type"] != 9
+}

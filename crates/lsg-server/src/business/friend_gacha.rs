@@ -82,6 +82,8 @@ fn auto_sale(master: &Value, tables: &mut Value, infos: &mut [Value], at: i64) -
         info["sellQp"] = card["sellQp"].clone();
         info["sellMana"] = card["sellMana"].clone();
         selected.push(json!({"id":info["userSvtId"],"num":1}));
+        // A sold draw has no live card instance in the delivery cache.
+        info["userSvtId"] = json!(0);
     }
     if !selected.is_empty() {
         let fields = serde_json::from_value(json!({"sellData":selected,"sellCommandCode":[]}))?;

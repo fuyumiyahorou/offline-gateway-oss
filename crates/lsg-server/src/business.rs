@@ -2139,6 +2139,29 @@ impl Gateway {
             )?;
         }
         let (mut payload, next_cache) = slot.cache.prepare_owned(path, payload);
+        if path == "/eventDeck/setup"
+            && let Some(row) = event_party::history::editor_row(
+                &self.master,
+                &slot.tables,
+                number(&fields, "questId")?,
+                number(&fields, "phase")?,
+            )
+        {
+            let cache = &mut payload["cache"];
+            let zone = if cache["replaced"].get("userEventDeck").is_some() {
+                "replaced"
+            } else {
+                "updated"
+            };
+            if cache[zone].get("userEventDeck").is_none() {
+                cache[zone]["userEventDeck"] = json!([]);
+            }
+            let entries = cache[zone]["userEventDeck"]
+                .as_array_mut()
+                .context("event editor rows")?;
+            entries.retain(|r| r["eventId"] != 0 || r["deckNo"] != 1);
+            entries.push(row);
+        }
         teaching_support::project_active(&mut payload, &self.master)?;
         self.battle_names.project(
             &mut payload,

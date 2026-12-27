@@ -263,6 +263,18 @@ pub(super) fn select(
     }
     let recommended =
         requested > 0 && number(fields, "followerSupportDeckId")? == 0 && [0, 1, 2].contains(&kind);
+    if recommended
+        && kind == 0
+        && event_party::history::load(
+            master,
+            tables,
+            (number(fields, "questId")?, number(fields, "questPhase")?),
+            at,
+        )?
+        .is_some_and(|h| h.matches_guest_hint(fields))
+    {
+        return Ok(None);
+    }
     if ![1, 2].contains(&kind) && !recommended {
         return Ok(None);
     }
