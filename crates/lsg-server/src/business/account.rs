@@ -368,7 +368,13 @@ pub fn edit(
                         .iter()
                         .any(|r| r["eventId"] == event
                             && (r["flagType"] == flag || r["num"] == flag))
-                        || (event, flag) == (80355, 1)),
+                        || (event, flag) == (80355, 1)
+                        // The permanent edition lacks the original event's tutorial row.
+                        || (path == "/tutorial/eventFlagSet" && (event, flag) == (80300, 1)
+                            && rows(tables, "userShop")?.iter().any(|r|
+                                r["shopId"] == 6000438
+                                && r["userId"].as_u64().is_some_and(|id| id > 0 && tables["userGame"][0]["userId"] == id)
+                                && r["num"].as_i64().is_some_and(|v| v > 0)))),
                 "unknown master tutorial coordinate"
             );
             let scope = tables["userGame"][0]["userId"].clone();
@@ -1068,5 +1074,33 @@ fn bonus_mana_repairs_only_the_display_wallet_once() -> Result<()> {
     sync_mana(&mut t, 3)?;
     assert_eq!(t["userGame"][0], json!({"mana":500,"updatedAt":2}));
     assert_eq!(t["userItem"][0]["num"], 500);
+    Ok(())
+}
+
+#[test]
+fn permanent_gate_tutorial_requires_its_own_purchase() -> Result<()> {
+    let master = json!({"mstEventTutorial":[]});
+    let mut t = json!({"userGame":[{"userId":9}],"userShop":[],"userEvent":[]});
+    let path = "/tutorial/eventFlagSet";
+    let call = |t: &mut Value, event: i64, flag: i64| {
+        let mut fields = Fields::new();
+        fields.insert("eventId".into(), json!(event));
+        fields.insert("flagId".into(), json!(flag));
+        edit(&master, t, path, &fields, 99)
+    };
+    assert!(call(&mut t, 80300, 1).is_err());
+    for (user, shop, num) in [(8, 6000438, 1), (9, 6000438, 0), (9, 6000439, 1)] {
+        t["userShop"] = json!([{"userId":user,"shopId":shop,"num":num}]);
+        assert!(call(&mut t, 80300, 1).is_err());
+    }
+    t["userShop"] = json!([{"userId":9,"shopId":6000438,"num":1}]);
+    assert!(call(&mut t, 80300, 1 + 1).is_err());
+    assert!(call(&mut t, 80300 + 1, 1).is_err());
+    assert_eq!(t["userEvent"], json!([]));
+    call(&mut t, 80300, 1)?;
+    let once = t.clone();
+    call(&mut t, 80300, 1)?;
+    assert_eq!(t, once);
+    assert_eq!(t["userEvent"][0]["eventId"], 80300);
     Ok(())
 }

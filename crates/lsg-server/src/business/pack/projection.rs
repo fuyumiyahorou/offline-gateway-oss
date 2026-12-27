@@ -216,7 +216,7 @@ impl Pack {
             .as_object()
             .into_iter()
             .flat_map(|o| o.keys().map(String::as_str));
-        for table in ["mstWarAdd", "mstTreasureDeviceLv"]
+        for table in ["mstWarAdd", "mstTreasureDeviceLv", "mstEvent"]
             .into_iter()
             .chain(extra)
         {
@@ -236,7 +236,9 @@ impl Pack {
                 }
                 rmp_serde::from_slice(&bytes)?
             };
-            if table == "mstWarAdd" {
+            if table == "mstEvent" {
+                master_view::archive_terminal(&mut view)?;
+            } else if table == "mstWarAdd" {
                 let source: Value = read(&self.db, "table", &table)?;
                 restore_terminal_rules(&mut view, &source)?;
             } else if table == "mstTreasureDeviceLv" {

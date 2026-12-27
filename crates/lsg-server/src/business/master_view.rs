@@ -147,6 +147,9 @@ pub(super) fn freeze(
     };
     drop(economy);
     let mut view = workshop;
+    if let Some(events) = view.get_mut("mstEvent") {
+        archive_terminal(events)?;
+    }
     quest_catalog::project(&mut view, master, boosted)?;
     ensure!(
         master.as_object().context("master object")?.len() < 441
@@ -176,6 +179,47 @@ pub(super) fn finish(
         )?;
     }
     Ok(view)
+}
+
+// Limit the synthetic exchange deadline to the archive shop. Do not
+// advertise expired, bannerless events in the client terminal.
+pub(super) fn archive_terminal(events: &mut Value) -> Result<()> {
+    for row in events.as_array_mut().context("terminal events")? {
+        if row["finishedAt"] == 1_893_423_600
+            && row["bannerId"] == 0
+            && row["noticeBannerId"] == 0
+            && matches!(row["type"].as_i64(), Some(12 | 22 | 23))
+            && row["endedAt"]
+                .as_i64()
+                .is_some_and(|end| end > 0 && end < 1_893_423_600)
+        {
+            row["finishedAt"] = row["endedAt"].clone();
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn archived_blank_exchange_is_not_a_terminal_entry() -> Result<()> {
+    let base = json!({"finishedAt":1893423600,"bannerId":0,"noticeBannerId":0,"type":12,"endedAt":946652401});
+    let mut rows = json!([base]);
+    for (key, value) in [
+        ("bannerId", 9),
+        ("noticeBannerId", 7),
+        ("type", 1),
+        ("finishedAt", 1800000000),
+        ("endedAt", 1893423600),
+    ] {
+        let mut other = base.clone();
+        other[key] = json!(value);
+        rows.as_array_mut().unwrap().push(other);
+    }
+    let mut expected = rows.clone();
+    expected[0]["finishedAt"] = base["endedAt"].clone();
+    archive_terminal(&mut rows)?;
+    archive_terminal(&mut rows)?;
+    assert_eq!(rows, expected);
+    Ok(())
 }
 
 #[cfg(test)]
