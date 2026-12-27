@@ -355,6 +355,11 @@ async fn signed_native_story_rewind() -> Result<()> {
         super::super::request(&who, path, fields, key, false)
     };
     call(&app, send(1800000011, None, "setup")?).await?;
+    let before_skip = act(&app, A, json!({"action":"view"}), 200).await?;
+    call(&app, send(1800000011, Some(vec![]), "skip-unresolved")?).await?;
+    let after_skip = act(&app, A, json!({"action":"view"}), 200).await?;
+    assert_eq!(after_skip["run"]["scene"], before_skip["run"]["scene"]);
+    assert_eq!(after_skip["revision"], before_skip["revision"]);
     for _ in 0..2 {
         call(&app, send(1800000011, Some(vec![1]), "a")?).await?;
     }
@@ -493,6 +498,27 @@ async fn three_locked_npc_battles_use_untouched_runtime_pack() -> Result<()> {
             )?,
         )
         .await?;
+        let menu = exchange(
+            &app,
+            super::super::request(
+                &who,
+                "/follower/list",
+                json!({"questId":q,"questPhase":1,"refresh":false}),
+                &format!("support-{i}"),
+                false,
+            )?,
+        )
+        .await?;
+        let choices = rows(&menu["cache"]["updated"], "npcFollower")?;
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["id"], wrapper["id"]);
+        assert_eq!(choices[0]["questId"], q);
+        assert_eq!(choices[0]["flag"], 0);
+        assert!(
+            rows(&menu["cache"]["updated"], "userFollower")?[0]["followerInfo"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        );
         let mut setup = json!({"appVer":"1.0","dataVer":1});
         for key in battle_engine::SCALARS {
             setup[*key] = json!(0);
@@ -505,6 +531,21 @@ async fn three_locked_npc_battles_use_untouched_runtime_pack() -> Result<()> {
         }
         setup["questId"] = json!(q);
         setup["questPhase"] = json!(1);
+        setup["followerId"] = wrapper["id"].clone();
+        setup["followerType"] = json!(3);
+        let mut foreign = setup.clone();
+        foreign["followerId"] = json!(123456);
+        let bad = app
+            .clone()
+            .oneshot(super::super::request(
+                &who,
+                "/battle/setup",
+                foreign,
+                &format!("foreign-support-{i}"),
+                false,
+            )?)
+            .await?;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
         let packet = exchange(
             &app,
             super::super::request(&who, "/battle/setup", setup, &format!("setup-{i}"), false)?,

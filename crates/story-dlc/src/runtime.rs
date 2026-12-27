@@ -379,6 +379,7 @@ impl Progress {
         let target = story.scene(&target)?;
         if story.rewind_id.is_some()
             && story.scenes[0].choices.is_empty()
+            && self.run.first_branch.is_none()
             && !target.choices.is_empty()
         {
             self.run.first_branch = Some(target.id.clone());
@@ -536,6 +537,58 @@ mod tests {
         )?;
         assert_eq!(progress.run.scene, "low");
         assert!(!progress.run.flags.contains_key("key"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_rewind_keeps_the_first_route_choice() -> Result<()> {
+        let story: Story = serde_json::from_value(json!({
+            "pack_id":"route","version":"1","title":"Route","war_id":1800000000,
+            "rewind_id":1800000001,
+            "scenes":[
+                {"id":"intro","spot_id":1800000010,"quest_id":1800000011,"script_id":1800000012,
+                 "dialogue":["Start"],"goto_scene":"route_choice"},
+                {"id":"route_choice","spot_id":1800000020,"quest_id":1800000021,"script_id":1800000022,
+                 "dialogue":["Route"],"choices":[
+                    {"label":"One","goto_scene":"later_choice"},
+                    {"label":"Two","goto_scene":"later_choice"}]},
+                {"id":"later_choice","spot_id":1800000030,"quest_id":1800000031,"script_id":1800000032,
+                 "dialogue":["Later"],"choices":[
+                    {"label":"Continue","goto_scene":"end"},
+                    {"label":"Continue too","goto_scene":"end"}]},
+                {"id":"end","spot_id":1800000040,"quest_id":1800000041,"script_id":1800000042,
+                 "dialogue":["End"],"ending_id":"done"}
+            ]
+        }))?;
+        let mut progress = Progress::default();
+        progress.enter(&story.scenes[0])?;
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(0),
+                action: Action::Advance,
+            },
+        )?;
+        assert_eq!(progress.run.first_branch.as_deref(), Some("route_choice"));
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(1),
+                action: Action::Choose { index: 0 },
+            },
+        )?;
+        assert_eq!(progress.run.scene, "later_choice");
+        assert_eq!(progress.run.first_branch.as_deref(), Some("route_choice"));
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(2),
+                action: Action::Load {
+                    slot: "auto-route_choice".into(),
+                },
+            },
+        )?;
+        assert_eq!(progress.run.scene, "route_choice");
         Ok(())
     }
 }

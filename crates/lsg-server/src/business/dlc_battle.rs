@@ -18,6 +18,51 @@ pub(super) fn fixed(master: &Value, q: u32, b: &story_dlc::Battle) -> Result<Vec
         .collect()
 }
 
+pub(super) fn support_menu(
+    payload: &mut Value,
+    q: u32,
+    battle: &story_dlc::Battle,
+    overlay: &Value,
+    user: u64,
+    at: i64,
+) -> Result<()> {
+    let (_, mut wrapper) = fixed(overlay, q, battle)?
+        .into_iter()
+        .next()
+        .context("locked encounter has no NPC support")?;
+    let leader = wrapper["leaderSvtId"]
+        .as_i64()
+        .context("fixed NPC leader")?;
+    let definition = rows(overlay, "npcSvtFollower")?
+        .iter()
+        .find(|r| r["id"] == leader)
+        .context("fixed NPC support definition")?
+        .clone();
+    let equip_ids: BTreeSet<_> = rows(&wrapper, "svtEquipIds")?
+        .iter()
+        .filter_map(Value::as_i64)
+        .collect();
+    let equipment: Vec<_> = overlay
+        .get("npcSvtEquip")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| r["id"].as_i64().is_some_and(|id| equip_ids.contains(&id)))
+        .cloned()
+        .collect();
+    // Fixed event-deck NPCs use flag 4 in the master. The native support
+    // selector only renders selectable wrappers, so expose this exact actor
+    // as a quest-scoped menu choice without admitting any owned support.
+    wrapper["flag"] = json!(0);
+    let updated = &mut payload["cache"]["updated"];
+    updated["userFollower"] = json!([{"userId":user,"isDelete":false,
+                                      "expireAt":at+300,"followerInfo":[]}]);
+    updated["npcFollower"] = json!([wrapper]);
+    updated["npcSvtFollower"] = json!([definition]);
+    updated["npcSvtEquip"] = json!(equipment);
+    Ok(())
+}
+
 pub(super) fn locked_event(
     fields: &Fields,
     q: u32,
@@ -68,11 +113,13 @@ pub(super) fn locked_event(
     Ok(req.deck)
 }
 
-fn locked_setup(fields: &Fields) -> Result<()> {
+fn locked_setup(fields: &Fields, fixed_support_id: i64) -> Result<()> {
     battle_engine::validate(fields)?;
+    let follower_id = number(fields, "followerId")?;
+    let follower_type = number(fields, "followerType")?;
     ensure!(
-        number(fields, "followerId")? == 0
-            && matches!(number(fields, "followerType")?, -1 | 0)
+        ((follower_id == 0 && matches!(follower_type, -1 | 0))
+            || (follower_id == fixed_support_id && follower_type == 3))
             && number(fields, "followerSupportDeckId")? == 0
             && number(fields, "followerClassId")? == 0,
         "external follower in locked party"
@@ -177,10 +224,25 @@ impl Gateway {
             })
             .transpose()?;
         let mut normalized;
-        let fields = if locked.is_some() {
-            locked_setup(fields)?;
+        let fields = if let Some((battle, _)) = locked {
+            let fixed_support_id = fixed(
+                &self
+                    .pack
+                    .as_ref()
+                    .context("missing DLC support pack")?
+                    .native_rows,
+                q,
+                battle,
+            )?
+            .first()
+            .context("missing fixed support")?
+            .1["id"]
+                .as_i64()
+                .context("fixed support id")?;
+            locked_setup(fields, fixed_support_id)?;
             normalized = fields.clone();
             normalized.insert("followerType".into(), json!(0));
+            normalized.insert("followerId".into(), json!(0));
             &normalized
         } else {
             fields
@@ -314,7 +376,13 @@ mod tests {
         }
         setup.insert("questId".into(), json!(77));
         setup.insert("questPhase".into(), json!(1));
-        locked_setup(&setup)?;
+        locked_setup(&setup, 1000)?;
+        setup.insert("followerId".into(), json!(1000));
+        setup.insert("followerType".into(), json!(3));
+        locked_setup(&setup, 1000)?;
+        setup.insert("followerId".into(), json!(1001));
+        assert!(locked_setup(&setup, 1000).is_err());
+        setup.insert("followerId".into(), json!(1000));
         for i in 0..6 {
             let mut forged = deck.clone();
             forged["svts"][i]["userSvtId"] = json!(42);
@@ -322,10 +390,10 @@ mod tests {
             assert!(locked_event(event.as_object().unwrap(), 77, &b, &overlay).is_err());
             let mut request = setup.clone();
             request.insert("deckInfo".into(), event["deckInfo"].clone());
-            assert!(locked_setup(&request).is_err());
+            assert!(locked_setup(&request, 1000).is_err());
         }
         setup.insert("userSvtId".into(), json!(42));
-        assert!(locked_setup(&setup).is_err());
+        assert!(locked_setup(&setup, 1000).is_err());
         Ok(())
     }
     #[test]

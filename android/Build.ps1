@@ -6,7 +6,7 @@ param(
     [string]$Platform = 'android-36',
     [string]$KeyStore,
     [string]$AssetManifest,
-    [int]$VersionCode = 1,
+    [int]$VersionCode = 2,
     [switch]$Demo,
     [switch]$Offline
 )
@@ -51,7 +51,7 @@ try {
     if ($Demo) {
         $xml = $xml.Replace('package="org.example.localstategateway"', 'package="org.example.localstategateway.demo"').Replace('android:label="Local State Gateway"', 'android:label="Local State Gateway Demo"')
     }
-    $xml.Replace('versionCode="1"', "versionCode=""$VersionCode""") | Set-Content AndroidManifest.xml -Encoding utf8NoBOM
+    $xml.Replace('versionCode="2"', "versionCode=""$VersionCode""") | Set-Content AndroidManifest.xml -Encoding utf8NoBOM
     Invoke-Checked javac "-Xlint:-options" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$tools\core-lambda-stubs.jar;$platformJar" -d classes "$PSScriptRoot\Main.java" "$PSScriptRoot\Host.java" "$PSScriptRoot\AssetSync.java"
     Invoke-Checked jar cf app.jar -C classes .
     Invoke-Checked "$tools\d8.bat" --min-api 28 --lib $platformJar --output . app.jar

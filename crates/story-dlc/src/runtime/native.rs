@@ -161,6 +161,12 @@ impl Library {
                 "inactive scene"
             );
             let Some(route) = choices else { return Ok(()) };
+            // Native Skip completes the script without selecting its final
+            // choice. Keep the scene open so the player can replay and choose;
+            // advancing to any branch here would silently invent a decision.
+            if !rewind && !s.choices.is_empty() && route.is_empty() {
+                return Ok(());
+            }
             let action = if rewind {
                 ensure!(route.is_empty(), "unexpected route");
                 Action::Load {

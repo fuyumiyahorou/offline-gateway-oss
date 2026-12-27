@@ -833,26 +833,49 @@ impl Gateway {
                     "welfare support requires boosted economy"
                 );
             }
-            let mut payload =
-                if let Some((mapped, view)) = self.replay_source_view(index, &fields, at)? {
-                    let canonical = std::mem::replace(&mut self.slots[index].tables, view);
-                    let result = social::read(&self.master, &self.slots, index, path, &mapped, at);
-                    self.slots[index].tables = canonical;
-                    let mut payload = result?;
-                    for zone in ["updated", "replaced"] {
-                        for wrapper in payload["cache"][zone]
-                            .get_mut("npcFollower")
-                            .and_then(Value::as_array_mut)
-                            .into_iter()
-                            .flatten()
-                        {
-                            wrapper["questId"] = fields["questId"].clone();
-                        }
+            let mut payload = if path == "/follower/list"
+                && let Some(q) = dlc_menu
+                && let Some(pack) = self.pack.as_ref()
+                && let Some(battle) = pack
+                    .dlc
+                    .as_ref()
+                    .and_then(|lib| lib.battle(q))
+                    .filter(|battle| battle.locked())
+            {
+                let mut payload = client_read_contracts::support_packet(
+                    &self.slots[index].tables,
+                    json!({}),
+                    false,
+                    at,
+                )?;
+                dlc_battle::support_menu(
+                    &mut payload,
+                    q,
+                    battle,
+                    &pack.native_rows,
+                    self.slots[index].identity.user_id,
+                    at,
+                )?;
+                payload
+            } else if let Some((mapped, view)) = self.replay_source_view(index, &fields, at)? {
+                let canonical = std::mem::replace(&mut self.slots[index].tables, view);
+                let result = social::read(&self.master, &self.slots, index, path, &mapped, at);
+                self.slots[index].tables = canonical;
+                let mut payload = result?;
+                for zone in ["updated", "replaced"] {
+                    for wrapper in payload["cache"][zone]
+                        .get_mut("npcFollower")
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                    {
+                        wrapper["questId"] = fields["questId"].clone();
                     }
-                    payload
-                } else {
-                    social::read(&self.master, &self.slots, index, path, &fields, at)?
-                };
+                }
+                payload
+            } else {
+                social::read(&self.master, &self.slots, index, path, &fields, at)?
+            };
             // Selection validates the source wrapper ID, but the client filters by public quest.
             if let Some(q) = dlc_menu {
                 for zone in ["updated", "replaced"] {
