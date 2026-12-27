@@ -142,11 +142,11 @@ Copy the ZIP to Downloads. In **Local State Gateway Demo**, choose **Import trus
 
 Only import trusted self-prepared mobile profiles. Import is one-time, with a limit of 65,536 entries and 8 GiB expanded. Keep config.toml, private-tls.json and all referenced files at their relative paths from the ZIP root. Omit admin.key, which the app generates. Bind to 127.0.0.1, use game_port 8893 and companion_port 8894, omit tls_port for HTTPS on 8893, enable business with a runtime_pack and set assets.micro to true. Supply compiled SQLite routes, an encoded index and an overlay directory. Restrict TLS address and peers to 127.0.0.1 and omit the companion TLS listener. See android/demo.py for a working example. Desktop data requires separate preparation.
 
-The default test key in `$HOME\.android\lsg-local.p12` uses a public password. For persistent use, create your own key once and specify it from the first install. Back it up outside Git. Reuse it and increment VersionCode on upgrades. A signature mismatch requires the original signing key to preserve data.
+The default test key in `$HOME\.android\lsg-local.p12` uses a public password. For persistent use, create your own key once and specify it from the first install. Back it up outside Git. Reuse it for upgrades. The script reads the server version from Cargo. It maps 0.2.2 to versionCode 19 and 0.2.3 to 20. Rebuilds keep the same code. Omit -VersionCode for public builds. If a custom build used a higher code, keep specifying a value above the installed code until the automatic value catches up. A signature mismatch requires the original signing key to preserve data.
 
 ```powershell
 keytool -genkeypair -keystore "$HOME\lsg-private.p12" -storetype PKCS12 -alias gateway -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Local Gateway"
-pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -KeyStore "$HOME\lsg-private.p12" -VersionCode 2
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -KeyStore "$HOME\lsg-private.p12"
 ```
 
 ## Incremental Android asset sync
@@ -155,7 +155,7 @@ Use a trusted kit for the installed package and signing key. The generic host ba
 
 The script updates the APK in place if needed, exports the state tree to `$HOME\LocalGatewayBackups`, verifies every SHA-256 digest, pushes only pending assets and checks state again. Keep backups private. Repeating the operation still backs up state. Do not uninstall, clear data or change profiles. On an unexpected baseline, obtain the matching kit. Files are replaced individually, so after interruption leave the service stopped and rerun the same kit before starting it.
 
-For kit builders, add `-AssetManifest path\to\asset-sync.tsv` to the Android build command, increment VersionCode and reuse the installed signing key. Each UTF-8 row has three tab-separated fields in order, old lowercase SHA-256 (or a dash for an absent file), new lowercase SHA-256 and relative path. Use only bin, txt and sqlite files under assets/ or input/assets/. Package the resulting signed APK as companion.apk beside Sync-Assets.ps1, Sync-Assets.cmd and the matching relative asset tree. The APK pins the manifest. For the demo, pass `-Package org.example.localstategateway.demo` to the PowerShell script. See the [worked demo](BYO-SETUP.zh-CN.md#手机资源一键增量同步). Never commit private kits.
+For kit builders, add `-AssetManifest path\to\asset-sync.tsv` to the Android build command, bump the Cargo release version and reuse the installed signing key. Each UTF-8 row has three tab-separated fields in order, old lowercase SHA-256 (or a dash for an absent file), new lowercase SHA-256 and relative path. Use only bin, txt and sqlite files under assets/ or input/assets/. Package the resulting signed APK as companion.apk beside Sync-Assets.ps1, Sync-Assets.cmd and the matching relative asset tree. The APK pins the manifest. For the demo, pass `-Package org.example.localstategateway.demo` to the PowerShell script. See the [worked demo](BYO-SETUP.zh-CN.md#手机资源一键增量同步). Never commit private kits.
 
 ## Check compatibility before importing saves
 

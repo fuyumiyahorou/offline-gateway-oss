@@ -6,7 +6,7 @@ param(
     [string]$Platform = 'android-36',
     [string]$KeyStore,
     [string]$AssetManifest,
-    [int]$VersionCode = 2,
+    [int]$VersionCode,
     [switch]$Demo,
     [switch]$Offline
 )
@@ -18,7 +18,7 @@ function Invoke-Checked {
 }
 if (!$Sdk) { $Sdk = "$env:LOCALAPPDATA\Android\Sdk" }
 if (!$Ndk) { $Ndk = "$Sdk\ndk\28.2.13676358" }
-if ($VersionCode -lt 1) { throw 'VersionCode must be positive' }
+. "$PSScriptRoot/VersionCode.ps1"
 $tools = "$Sdk\build-tools\$BuildTools"
 $platformJar = "$Sdk\platforms\$Platform\android.jar"
 $bin = "$Ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
@@ -41,6 +41,15 @@ foreach ($file in $platformJar, $env:CC_aarch64_linux_android, "$tools\aapt2.exe
 }
 Push-Location $root
 try {
+    $metadata = cargo metadata --format-version 1 --no-deps --locked --offline
+    if ($LASTEXITCODE) { throw 'Cannot read workspace version' }
+    $release = (($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'lsg-server').version
+    $minimum = Get-AndroidVersionCode $release
+    if (!$PSBoundParameters.ContainsKey('VersionCode')) { $VersionCode = $minimum }
+    if ($VersionCode -lt $minimum -or $VersionCode -gt 2100000000) {
+        throw "Invalid VersionCode $VersionCode for $release. Expected $minimum to 2100000000."
+    }
+    Write-Host "Building $release (versionCode $VersionCode)"
     $flags = @('build','--locked','--release','--target',$arch,'--bin','lsg-server','--target-dir',"$root\target")
     if ($Offline) { $flags += '--offline' }
     Invoke-Checked cargo @flags
@@ -51,7 +60,11 @@ try {
     if ($Demo) {
         $xml = $xml.Replace('package="org.example.localstategateway"', 'package="org.example.localstategateway.demo"').Replace('android:label="Local State Gateway"', 'android:label="Local State Gateway Demo"')
     }
-    $xml.Replace('versionCode="2"', "versionCode=""$VersionCode""") | Set-Content AndroidManifest.xml -Encoding utf8NoBOM
+    [xml]$manifest = $xml
+    $ns = 'http://schemas.android.com/apk/res/android'
+    $null = $manifest.DocumentElement.SetAttribute('versionName', $ns, $release)
+    $null = $manifest.DocumentElement.SetAttribute('versionCode', $ns, [string]$VersionCode)
+    $manifest.Save("$work/AndroidManifest.xml")
     Invoke-Checked javac "-Xlint:-options" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$tools\core-lambda-stubs.jar;$platformJar" -d classes "$PSScriptRoot\Main.java" "$PSScriptRoot\Host.java" "$PSScriptRoot\AssetSync.java"
     Invoke-Checked jar cf app.jar -C classes .
     Invoke-Checked "$tools\d8.bat" --min-api 28 --lib $platformJar --output . app.jar
@@ -75,6 +88,10 @@ try {
     Invoke-Checked "$tools\apksigner.bat" sign --ks $KeyStore @options --out signed.apk aligned.apk
     Invoke-Checked "$tools\zipalign.exe" -c -P 16 4 signed.apk
     Invoke-Checked "$tools\apksigner.bat" verify --verbose signed.apk
+    $badging = & "$tools\aapt2.exe" dump badging signed.apk
+    if ($LASTEXITCODE -or !$badging[0].Contains("versionCode='$VersionCode' versionName='$release'")) {
+        throw 'Signed APK version does not match the requested release'
+    }
     Copy-Item signed.apk -Destination $out -Force
     Write-Output $out
     Get-FileHash $out

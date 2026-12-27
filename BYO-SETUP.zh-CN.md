@@ -369,10 +369,10 @@ python .\android\demo.py .\dist\demo.zip --openssl "C:\Program Files\Git\usr\bin
 
 ```powershell
 keytool -genkeypair -keystore "$HOME\lsg-private.p12" -storetype PKCS12 -alias gateway -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Local Gateway"
-pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -KeyStore "$HOME\lsg-private.p12" -VersionCode 2
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -KeyStore "$HOME\lsg-private.p12"
 ```
 
-后续更新复用相同密钥并递增 VersionCode，覆盖安装即可。若提示签名冲突，先核对包名和签名，不要卸载清数据。若提示缺少 SDK 组件，核对目录和版本。若显示导入失败，先查看停在哪一步，检查 ZIP 顶层、证书、配置和端口占用。
+后续更新请复用相同密钥。脚本按 Cargo 中的服务端版本自动生成版本码，0.2.2 对应 19，0.2.3 对应 20。同一版本重复构建不会加号。公开版构建时请省略 -VersionCode。如果自用包曾手动设过更高的版本码，在自动值超过已安装版本码之前，请继续指定更高的值。若提示签名冲突，先核对包名和签名，不要卸载清数据。若提示缺少 SDK 组件，核对目录和版本。若显示导入失败，先查看停在哪一步，检查 ZIP 顶层、证书、配置和端口占用。
 
 ## 手机资源一键增量同步
 
@@ -400,7 +400,7 @@ $old = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Enc
 "Local sample updated" | Set-Content "$kit\input\assets\sample.txt" -Encoding utf8NoBOM
 $new = (Get-FileHash "$kit\input\assets\sample.txt").Hash.ToLowerInvariant()
 "$old`t$new`tinput/assets/sample.txt" | Set-Content "$kit\asset-sync.tsv" -Encoding utf8NoBOM
-pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -Demo -VersionCode 2 -AssetManifest "$kit\asset-sync.tsv"
+pwsh -NoProfile -File .\android\Build.ps1 -Platform android-36.1 -Offline -Demo -AssetManifest "$kit\asset-sync.tsv"
 if ($LASTEXITCODE) { throw "Build failed" }
 Copy-Item .\dist\local-state-gateway-arm64-demo.apk "$kit\companion.apk"
 & "$kit\Sync-Assets.ps1" -Package org.example.localstategateway.demo
