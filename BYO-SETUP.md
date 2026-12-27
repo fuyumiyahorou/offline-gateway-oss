@@ -198,3 +198,5 @@ Additional locale and fixture keys
 `Boss alternate`, `Boss localized`, `Challenge alternate`, `Login bonus alternate`, `Series alternate`, `Total alternate`, `Temporary actor field`, `No active battle alternate`, `No battle to resume. alternate`, `Catalog changed alternate`, `Return to the title to refresh. alternate`, `Story reward alternate`, `Item <id>`.
 
 This update uses the existing encounter catalog for seven personal battles and one transformation battle. It reconciles the aggregate item counts against the native enemy roles, without counting alternate forms twice. A separate group of four archived raids is restricted to one clear per account after the corresponding prerequisite. Shared repeat encounters stay closed. No save reset is required.
+
+To restore only the replay menu, run `python scripts/replay_banners.py manifest.json output.json --restore-root SPRITE`. Use a distinct sprite already in your own atlas. This updates the two root aliases in metadata only. Repack the atlas and refresh its index and routes before syncing. Chapter sprites are preserved. No artwork is bundled.

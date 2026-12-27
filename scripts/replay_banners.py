@@ -61,13 +61,37 @@ def repair(wars, pages, root, offset, overrides):
     return output
 
 
+def restore_root(wars, pages, root, source):
+    """Rebind only the two root aliases to an existing user-supplied sprite."""
+    chapters = index_rows(wars)
+    banner = chapters[root]["bannerId"]
+    if not source or type(banner) is not int or banner <= 0 or any(
+        w.get("parentWarId") == root and w.get("bannerId") == banner for w in wars
+    ):
+        raise ValueError("invalid or shared root banner")
+    names = (f"chaldea_category_{banner}", f"questboard_cap{banner}")
+    matches = [(i, s) for i, page in enumerate(pages) for s in page if s["name"] == source]
+    if len(matches) != 1 or source in names:
+        raise ValueError("provide one distinct root source sprite")
+    page, rect = matches[0]
+    if rect["width"] <= 0 or rect["height"] <= 0:
+        raise ValueError("empty root sprite")
+    result = [[s for s in rows if s["name"] not in names] for rows in pages]
+    result[page].extend(dict(rect, name=name) for name in names)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--restore-root", metavar="SPRITE")
     args = parser.parse_args()
     data = json.loads(args.manifest.read_text(encoding="utf-8-sig"))
-    result = repair(data["wars"], data["pages"], data["root"], data["offset"], data["overrides"])
+    if args.restore_root:
+        result = restore_root(data["wars"], data["pages"], data["root"], args.restore_root)
+    else:
+        result = repair(data["wars"], data["pages"], data["root"], data["offset"], data["overrides"])
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, ensure_ascii=False, indent=2)
 

@@ -1,6 +1,6 @@
 import unittest
 
-from replay_banners import repair
+from replay_banners import repair, restore_root
 
 
 class BannerTests(unittest.TestCase):
@@ -20,6 +20,17 @@ class BannerTests(unittest.TestCase):
                                         for prefix in ("chaldea_category_", "questboard_cap")])
         self.assertEqual(self.resolve(result), result)
         self.assertEqual(list(map(len, self.pages)), [1, 1])
+
+    def test_restore_root(self):
+        old = self.resolve(self.pages)
+        old[1].append(dict(name="saved", width=12, height=7, paddingTop=3))
+        new = restore_root(self.wars, old, 9, "saved")
+        self.assertEqual(new[0], self.pages[0])
+        self.assertEqual(new[1][:-2], old[1])
+        self.assertEqual(new[1][-1]["paddingTop"], 3)
+        self.assertEqual(new, restore_root(self.wars, new, 9, "saved"))
+        with self.assertRaises(ValueError):
+            restore_root(self.wars, old, 9, "absent")
 
     def test_missing_source(self):
         with self.assertRaisesRegex(ValueError, "missing"):
