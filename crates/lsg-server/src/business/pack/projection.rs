@@ -202,7 +202,7 @@ impl Pack {
             let projected = match group {
                 0 => workshop::project_with_items(
                     &window,
-                    &json!({"mstItem":self.projected_table("mstItem")?}),
+                    &json!({"mstItem":self.projected_table("mstItem")?,"mstSetItem":self.projected_table("mstSetItem")?}),
                     at,
                 )?,
                 1 => {

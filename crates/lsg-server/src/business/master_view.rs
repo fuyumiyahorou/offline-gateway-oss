@@ -110,6 +110,7 @@ pub(super) fn freeze(
             "mstShop",
             "mstShopRelease",
             "mstShopReset",
+            "mstSetItem",
             "mstSvt",
             "mstConstant",
             "mstConstantLong",

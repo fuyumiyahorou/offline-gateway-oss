@@ -571,6 +571,124 @@ fn deliverable(row: &Value, available: &BTreeSet<i64>) -> bool {
         || list(row, "targetIds").all(|v| v.as_i64().is_some_and(|id| available.contains(&id)))
 }
 
+// Reopened seasonal consumables share stock only within one prism currency.
+// Keep unique unlocks, selectable gifts, playable cards and ordinary CEs intact.
+fn prism_supply(row: &Value) -> bool {
+    if row["eventId"] != 0
+        || n(row, "limitNum") <= 0
+        || row["baseShopId"] != row["id"]
+        || !matches!(
+            (n(row, "shopType"), n(row, "payType")),
+            (2, 4) | (3, 10) | (13, 11)
+        )
+        || list(row, "targetIds").count() != 1
+    {
+        return false;
+    }
+    let target = row["targetIds"][0].as_i64().unwrap_or_default();
+    match n(row, "purchaseType") {
+        1 => target > 0,
+        4 => matches!(
+            target,
+            9570300 | 9670300 | 9570400 | 9670400 | 9770400 | 9770500 | 9800000..=9899999
+        ),
+        5 => {
+            row["shopType"] == 2
+                && matches!(
+                    target,
+                    11011
+                        | 14212
+                        | 11044
+                        | 11078
+                        | 11117
+                        | 11156
+                        | 11200
+                        | 11234
+                        | 11268
+                        | 11333
+                        | 11399
+                        | 11471
+                )
+        }
+        _ => false,
+    }
+}
+
+fn stock_limit(row: &Value) -> i64 {
+    if prism_supply(row) {
+        99_999
+    } else {
+        n(row, "limitNum")
+    }
+}
+
+// Keep original IDs and monthly family keys for existing account counters.
+// Never combine counters or change previously delivered inventory.
+fn redundant_supplies(master: &Value, items: &Value, at: i64) -> Result<BTreeSet<i64>> {
+    let mut keep = BTreeMap::new();
+    let mut hidden = BTreeSet::new();
+    let mut sets = BTreeMap::<i64, Vec<(i64, i64, i64)>>::new();
+    for part in list(items, "mstSetItem") {
+        sets.entry(n(part, "id")).or_default().push((
+            n(part, "purchaseType"),
+            n(part, "targetId"),
+            n(part, "setNum"),
+        ));
+    }
+    for parts in sets.values_mut() {
+        parts.sort_unstable();
+    }
+    for row in list(master, "mstShop").filter(|r| prism_supply(r) && n(r, "openedAt") <= at) {
+        if row["shopType"] == 13 && at >= n(row, "closedAt") {
+            continue;
+        }
+        // Compare delivered goods, not prices, translated names or old
+        // campaign gates. The winning row keeps its own price and gates.
+        let target = row["targetIds"][0].as_i64().context("supply target")?;
+        let kind = n(row, "purchaseType");
+        let parts = sets.get(&target).filter(|_| kind == 5);
+        let identity = (
+            n(row, "shopType"),
+            n(row, "payType"),
+            serde_json::to_vec(&row["itemIds"])?,
+            kind,
+            if parts.is_some() { 0 } else { target },
+            parts,
+            n(row, "setNum"),
+            n(row, "defaultLv").max(1),
+            n(row, "defaultLimitCount"),
+            serde_json::to_vec(&row["script"])?,
+        );
+        let regular = n(row, "flag") & 2048 == 0
+            && (monthly(row) || n(row, "imageId") < 80000 || row["imageId"] == 80450);
+        let rank = (
+            regular,
+            n(row, "closedAt") == i64::from(i32::MAX),
+            monthly(row),
+            n(row, "openedAt"),
+            n(row, "id"),
+        );
+        let best = keep.entry(identity).or_insert(rank);
+        if *best != rank {
+            hidden.insert((*best).min(rank).4);
+            *best = (*best).max(rank);
+        }
+    }
+    Ok(hidden)
+}
+
+fn project_supply(row: &mut Value) {
+    row["limitNum"] = json!(stock_limit(row));
+    // Old event sprites are absent from the current item atlas. Ask the
+    // client for the real item/card face, or use the standard set artwork.
+    row["imageId"] = match n(row, "purchaseType") {
+        5 if row["targetIds"][0] == 11011 => json!(14),
+        5 if row["targetIds"][0] == 14212 => json!(80450),
+        5 => json!(13),
+        _ => json!(0),
+    };
+}
+
 fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Result<Value> {
     let row = list(master, "mstShop")
         .find(|r| r["id"] == id)
@@ -635,7 +753,16 @@ fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Re
         "permanent workshop offer required"
     );
     ensure!(n(row, "openedAt") <= at, "shop not opened");
-    if monthly(row) {
+    if prism_supply(row) {
+        ensure!(
+            !redundant_supplies(master, master, at)?.contains(&id),
+            "superseded supply"
+        );
+        ensure!(
+            row["shopType"] != 13 || at < n(row, "closedAt"),
+            "shop offer expired"
+        );
+    } else if monthly(row) {
         let key = family(master, row)?;
         let mut selected = (n(row, "openedAt"), id);
         for other in list(master, "mstShop")
@@ -693,7 +820,7 @@ fn stock(
     };
     let count = counters.get(&key).copied().unwrap_or(used);
     ensure!(
-        count >= 0 && (n(offer, "limitNum") == 0 || count <= n(offer, "limitNum")),
+        count >= 0 && (stock_limit(offer) == 0 || count <= stock_limit(offer)),
         "invalid stock count"
     );
     if counters.contains_key(&key) {
@@ -1017,7 +1144,7 @@ pub fn purchase(
     let (key, used, reset) = stock(master, tables, counters, &offer, at)?;
     ensure!(
         used + quantity < i32::MAX as i64
-            && (n(&offer, "limitNum") == 0 || used + quantity <= n(&offer, "limitNum")),
+            && (stock_limit(&offer) == 0 || used + quantity <= stock_limit(&offer)),
         "shop stock exhausted"
     );
     if offer["shopType"] == 1 && matches!(n(&offer, "purchaseType"), 14 | 19) {
@@ -1407,10 +1534,11 @@ pub fn project_master(master: &Value, at: i64) -> Result<Value> {
 pub(super) fn project_with_items(master: &Value, items: &Value, at: i64) -> Result<Value> {
     let mut projected = master.clone();
     let available = available_items(items, at);
+    let hidden = redundant_supplies(master, items, at)?;
     let mut gates = Vec::new();
     let mut groups: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     for row in list(master, "mstShop")
-        .filter(|r| r["eventId"] == 0 && monthly(r) && n(r, "openedAt") <= at)
+        .filter(|r| r["eventId"] == 0 && monthly(r) && !prism_supply(r) && n(r, "openedAt") <= at)
     {
         let key = family(master, row)?;
         let entry = groups.entry(key).or_insert((0, 0));
@@ -1436,7 +1564,23 @@ pub(super) fn project_with_items(master: &Value, items: &Value, at: i64) -> Resu
             row["closedAt"] = json!(n(row, "closedAt").min(at - 1));
             continue;
         }
-        if monthly(row) {
+        if hidden.contains(&n(row, "id")) {
+            row["closedAt"] = json!(at - 1);
+            continue;
+        }
+        if prism_supply(row) {
+            if n(row, "openedAt") > at {
+                continue;
+            }
+            if monthly(row) {
+                let (start, end) = period(row, at)?;
+                row["openedAt"] = json!(start);
+                row["closedAt"] = json!(end - 1);
+            } else if row["shopType"] != 13 {
+                row["closedAt"] = json!(i32::MAX);
+            }
+            project_supply(row);
+        } else if monthly(row) {
             if groups
                 .get(&family(master, row)?)
                 .is_some_and(|(_, id)| *id == n(row, "id"))

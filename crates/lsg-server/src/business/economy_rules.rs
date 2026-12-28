@@ -108,7 +108,7 @@ pub fn random_below(bound: u64) -> Result<u64> {
     }
 }
 
-/// Project all active pickup pools from a single durable account counter.
+/// Share pickup pity across active pools, not their single-draw bonuses.
 /// The original ledger is left intact; this is a response-only projection.
 pub fn project_pickup_progress(
     master: &Value,
@@ -156,15 +156,13 @@ pub fn project_pickup_progress(
     }
     for extra in extras {
         let rows = rows_mut(tables, "userGachaExtraCount")?;
-        if !rows.iter().any(|r| r["extraGroupId"] == extra) {
+        // Count 9 offers a free second card. Settlement already maintains
+        // this ledger per extra group for both tickets and stones.
+        if let Some(row) = rows.iter().find(|r| r["extraGroupId"] == extra) {
+            ensure!(row["userId"] == scope, "foreign extra progress");
+        } else {
             rows.push(json!({"userId":scope,"extraGroupId":extra,"count":0}));
         }
-        let row = rows
-            .iter_mut()
-            .find(|r| r["extraGroupId"] == extra)
-            .context("extra progress")?;
-        ensure!(row["userId"] == scope, "foreign extra progress");
-        row["count"] = json!(progress);
     }
     for group in groups {
         let rows = rows_mut(tables, "userGachaPickupCollateral")?;
@@ -235,7 +233,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn all_active_pool_projections_share_progress() -> Result<()> {
+    fn active_pools_share_pity_but_keep_single_draw_progress() -> Result<()> {
         let master = json!({"mstGacha":[{"id":10,"extraGroupId1":50038271},{"id":20,"extraGroupId1":50038271}],"mstGachaPickupCollateralGroup":[{"id":1,"gachaId":10},{"id":2,"gachaId":20}]});
         let mut tables = json!({"userGame":[{"userId":42}],"userGacha":[{"userId":42,"gachaId":21001,"num":900}],"userGachaExtraCount":[]});
         project_pickup_progress(&master, &mut tables, &[10, 20], 109)?;
@@ -246,7 +244,7 @@ mod tests {
                 .all(|r| r["num"] == 109)
         );
         assert_eq!(tables["userGachaExtraCount"].as_array().unwrap().len(), 1);
-        assert_eq!(tables["userGachaExtraCount"][0]["count"], 109);
+        assert_eq!(tables["userGachaExtraCount"][0]["count"], 0);
         assert!(
             tables["userGachaPickupCollateral"]
                 .as_array()
@@ -254,6 +252,37 @@ mod tests {
                 .iter()
                 .all(|r| r["stackLoseNum"] == 109)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_group_due_a_free_draw_shows_a_double() -> Result<()> {
+        let master = json!({"mstGacha":[
+            {"id":10,"extraGroupId1":31},
+            {"id":11,"extraGroupId1":31},
+            {"id":12,"extraGroupId1":32},
+            {"id":13,"extraGroupId1":33}
+        ]});
+        let mut tables = json!({
+            "userGame":[{"userId":42}],
+            "userGacha":[],
+            "userGachaPickupCollateral":[],
+            "userGachaExtraCount":[
+                {"userId":42,"extraGroupId":31,"count":9},
+                {"userId":42,"extraGroupId":32,"count":3}
+            ]
+        });
+        for pity in [9, 109, 0] {
+            project_pickup_progress(&master, &mut tables, &[10, 11, 12, 13], pity)?;
+            let extras = &tables["userGachaExtraCount"];
+            assert_eq!(extras.as_array().unwrap().len(), 3);
+            assert_eq!(extras[0]["count"], 9);
+            assert_eq!(extras[1]["count"], 3);
+            assert_eq!(extras[2]["count"], 0);
+        }
+        tables["userGachaExtraCount"][0]["count"] = json!(0);
+        project_pickup_progress(&master, &mut tables, &[10, 11], 9)?;
+        assert_eq!(tables["userGachaExtraCount"][0]["count"], 0);
         Ok(())
     }
 }

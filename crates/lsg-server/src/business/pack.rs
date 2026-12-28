@@ -73,7 +73,7 @@ fn check_pack_bindings(db: &Shared) -> Result<()> {
     }
     Ok(())
 }
-type Shared = Arc<Mutex<Connection>>;
+pub(super) type Shared = Arc<Mutex<Connection>>;
 pub(super) enum Storage<'a> {
     Write(&'a Connection),
     Read(&'a Shared),
@@ -109,7 +109,11 @@ fn put(db: &Connection, kind: &str, key: &impl Serialize, value: &impl Serialize
         ])?;
     Ok(())
 }
-fn read<V: DeserializeOwned>(db: &Shared, kind: &str, key: &impl Serialize) -> Result<V> {
+pub(super) fn read<V: DeserializeOwned>(
+    db: &Shared,
+    kind: &str,
+    key: &impl Serialize,
+) -> Result<V> {
     let bytes: Vec<u8> = db
         .lock()
         .map_err(|_| anyhow::anyhow!("pack unavailable"))?

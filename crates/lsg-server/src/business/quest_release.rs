@@ -25,9 +25,10 @@ impl<'a> ServantRelease<'a> {
             .collect();
         let quests: BTreeMap<_, _> = list(master, "mstQuest")
             .filter(|r| {
-                spots
-                    .get(&n(r, "spotId"))
-                    .is_some_and(|w| [1001, 1003, 1006].contains(w))
+                (r["id"] == 91100101 && r["type"] == 3 && r["spotId"] == 10001)
+                    || spots
+                        .get(&n(r, "spotId"))
+                        .is_some_and(|w| [1001, 1003, 1006].contains(w))
             })
             .map(|r| (n(r, "id"), r))
             .collect();

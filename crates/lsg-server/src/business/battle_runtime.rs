@@ -1,6 +1,7 @@
 //! Immutable native templates and resource metadata for the hot battle path.
 //! Python is used only by the offline exporter, never by a request handler.
 use super::*;
+mod first_interlude;
 use sha2::{Digest, Sha256};
 use std::{
     io::BufRead,
@@ -134,6 +135,8 @@ fn resources(pin: &ResourcePin, master: &str) -> Result<BTreeMap<String, Resourc
 }
 #[derive(Serialize, Deserialize)]
 pub struct Runtime {
+    #[serde(skip)]
+    friendship: BTreeMap<i64, first_interlude::Phase>,
     catalog: battle_catalog::Catalog,
     templates: Value,
     release: Value,
@@ -166,6 +169,18 @@ impl Runtime {
         self.phase_resources
             .storage(io, "battle_runtime_phase_resources")?;
         self.named.direct(io, "battle_runtime_named")?;
+        if let pack::Storage::Read(db) = io {
+            for p in 1..=2 {
+                if self.catalog.encounter("servant", 91100101, p, 0).is_err() {
+                    match first_interlude::build(self, db, p) {
+                        Ok(battle) => {
+                            self.friendship.insert(p, battle);
+                        }
+                        Err(err) => eprintln!("friendship 91100101/{p}: {err}"),
+                    }
+                }
+            }
+        }
         self.reward_effects
             .direct(io, "battle_runtime_reward_effects")?;
         Ok(())
@@ -388,6 +403,7 @@ impl Runtime {
             .transpose()?;
         crate::byo::validate_models(teaching_battles.as_ref())?;
         Ok(Self {
+            friendship: BTreeMap::new(),
             catalog,
             templates,
             release: release["raid"].clone(),
@@ -408,9 +424,17 @@ impl Runtime {
             .collect()
     }
     pub fn encounter(&self, kind: &str, quest: i64, phase: i64, variant: i64) -> Result<&Value> {
+        if (kind, quest, variant) == ("servant", 91100101, 0)
+            && let Some(f) = self.friendship.get(&phase)
+        {
+            return Ok(&f.entry);
+        }
         self.catalog.encounter(kind, quest, phase, variant)
     }
     pub fn encounter_kind(&self, quest: i64, phase: i64, variant: i64) -> Result<&str> {
+        if quest == 91100101 && variant == 0 && self.friendship.contains_key(&phase) {
+            return Ok("servant");
+        }
         let mut matches = self
             .phase_resources
             .keys()
@@ -434,6 +458,11 @@ impl Runtime {
         }
     }
     pub(super) fn extended(&self, q: i64, p: i64, variant: i64) -> Option<&battle_extended::Model> {
+        if (q, variant) == (91100101, 0)
+            && let Some(f) = self.friendship.get(&p)
+        {
+            return Some(&f.model);
+        }
         self.extended_battles.as_ref().and_then(|c| {
             c.model(q, p, variant)
                 .or_else(|| c.recover(&self.catalog, q, p, variant))
@@ -484,6 +513,11 @@ impl Runtime {
         phase: i64,
         variant: i64,
     ) -> Result<&Value> {
+        if (kind, quest, variant) == ("servant", 91100101, 0)
+            && let Some(f) = self.friendship.get(&phase)
+        {
+            return Ok(&f.proof);
+        }
         self.phase_resources
             .get(&(kind.to_owned(), quest, phase, variant))
             .context("missing source-bound phase resource proof")
