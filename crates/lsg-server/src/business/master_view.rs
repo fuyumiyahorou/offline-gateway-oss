@@ -107,6 +107,7 @@ pub(super) fn freeze(
             "mstItem",
             "mstEvent",
             "mstEventCampaign",
+            "mstLoginQuest",
             "mstShop",
             "mstShopRelease",
             "mstShopReset",
@@ -166,6 +167,9 @@ pub(super) fn finish(
     catalog: Option<(&summon_rules::Catalog, &[i64], &[i64])>,
 ) -> Result<Value> {
     let mut view = workshop::project_master(frozen, at)?;
+    if let Some(notices) = view.get_mut("mstLoginQuest") {
+        login_notices(notices, at)?;
+    }
     if let Some((catalog, active, weekly)) = catalog {
         view = catalog.project_master(
             &view,
@@ -256,4 +260,27 @@ mod tests {
         assert_eq!(master, json!({"a":[1]}));
         assert_eq!(overlay, json!({"a":[2],"missing":[3]}));
     }
+}
+
+// A login notice may have no release predicates in an archived master.
+// The native notice loop then skips its calendar check. Only project the
+// active notice rows; never touch quest availability or account flags.
+pub(super) fn login_notices(notices: &mut Value, at: i64) -> Result<()> {
+    notices
+        .as_array_mut()
+        .context("login quest notices")?
+        .retain(|r| {
+            let start = r["startedAt"].as_i64().unwrap_or(0);
+            let end = r["endedAt"].as_i64().unwrap_or(0);
+            start <= at && (end == 0 || at <= end)
+        });
+    Ok(())
+}
+#[test]
+fn login_notices_follow_inclusive_window() -> Result<()> {
+    let mut table =
+        json!([{"endedAt":9},{"startedAt":10,"endedAt":10},{"startedAt":11},{"endedAt":0}]);
+    login_notices(&mut table, 10)?;
+    assert_eq!(table, json!([{"startedAt":10,"endedAt":10},{"endedAt":0}]));
+    Ok(())
 }

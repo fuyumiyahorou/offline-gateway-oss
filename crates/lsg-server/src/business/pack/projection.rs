@@ -202,7 +202,7 @@ impl Pack {
             let projected = match group {
                 0 => workshop::project_with_items(
                     &window,
-                    &json!({"mstItem":self.projected_table("mstItem")?,"mstSetItem":self.projected_table("mstSetItem")?}),
+                    &json!({"mstItem":self.projected_table("mstItem")?,"mstSetItem":if names.contains("mstSetItem") {self.projected_table("mstSetItem")?}else{json!([])}}),
                     at,
                 )?,
                 1 => {
@@ -236,15 +236,22 @@ impl Pack {
             .as_object()
             .into_iter()
             .flat_map(|o| o.keys().map(String::as_str));
-        for table in ["mstWarAdd", "mstTreasureDeviceLv", "mstEvent"]
-            .into_iter()
-            .chain(extra)
+        for table in [
+            "mstWarAdd",
+            "mstTreasureDeviceLv",
+            "mstEvent",
+            "mstLoginQuest",
+        ]
+        .into_iter()
+        .chain(extra)
         {
             if !names.contains(table) {
                 continue;
             }
             let mut view = self.projected_table(table)?;
-            if table == "mstEvent" {
+            if table == "mstLoginQuest" {
+                master_view::login_notices(&mut view, at)?;
+            } else if table == "mstEvent" {
                 master_view::archive_terminal(&mut view)?;
             } else if table == "mstWarAdd" {
                 let source: Value = read(&self.db, "table", &table)?;

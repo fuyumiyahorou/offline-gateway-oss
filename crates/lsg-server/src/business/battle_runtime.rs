@@ -169,7 +169,9 @@ impl Runtime {
         self.phase_resources
             .storage(io, "battle_runtime_phase_resources")?;
         self.named.direct(io, "battle_runtime_named")?;
-        if let pack::Storage::Read(db) = io {
+        if let pack::Storage::Read(db) = io
+            && self.catalog.encounter("servant", 91100102, 1, 0).is_ok()
+        {
             for p in 1..=2 {
                 if self.catalog.encounter("servant", 91100101, p, 0).is_err() {
                     match first_interlude::build(self, db, p) {
