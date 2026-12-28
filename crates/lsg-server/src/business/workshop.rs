@@ -694,6 +694,24 @@ fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Re
         .find(|r| r["id"] == id)
         .context("shop offer")?;
     let event = n(row, "eventId");
+    if row["shopType"] == 12 {
+        ensure!(
+            event == 0
+                && id > 0
+                && row["baseShopId"] == id
+                && row["purchaseType"] == 4
+                && row["payType"] == 13
+                && row["prices"] == json!([0])
+                && row["itemIds"] == json!([0])
+                && row["limitNum"] == 1
+                && row["setNum"] == 1
+                && matches!(rows(row,"targetIds")?.as_slice(), [target] if target.as_i64().is_some_and(|v| v>0))
+                && n(row, "openedAt") <= at
+                && at < n(row, "closedAt"),
+            "invalid free selector or period"
+        );
+        return Ok(row.clone());
+    }
     if row["shopType"] == 16 {
         ensure!(
             event == 0
@@ -1131,9 +1149,41 @@ pub fn purchase(
     if let Some(shop) = opening {
         ensure!(owns_opening(tables, shop), "interlude not purchased");
     }
+    let selector = offer["shopType"] == 12;
+    let mut quest_gate = false;
+    let mut group_gate = false;
     for r in list(master, "mstShopRelease").filter(|r| r["shopId"] == id) {
+        if selector && r["condType"] == 82 {
+            let group = r["condValues"][0].as_i64().context("selector group")?;
+            ensure!(
+                !group_gate && group > 0 && r["condNum"] == 1 && r["condValues"] == json!([group]),
+                "invalid selector group"
+            );
+            let members: BTreeSet<_> = list(master, "mstShopGroup")
+                .filter(|m| m["groupId"] == group)
+                .map(|m| n(m, "shopId"))
+                .collect();
+            ensure!(
+                members.contains(&id) && !members.contains(&0),
+                "missing selector membership"
+            );
+            ensure!(
+                !list(tables, "userShop")
+                    .any(|m| members.contains(&n(m, "shopId")) && n(m, "num") != 0)
+                    && members.iter().all(|member| !counters
+                        .contains_key(&format!("workshop:stock:v1:lifetime:{member}:0"))),
+                "selector already used"
+            );
+            group_gate = true;
+            continue;
+        }
         ensure!(release(master, tables, r)?, "shop release closed");
+        quest_gate |= r["condType"] == 1 && r["condValues"] == json!([1000011]);
     }
+    ensure!(
+        !selector || (quantity == 1 && quest_gate && group_gate),
+        "incomplete selector gates"
+    );
     if opening.is_some() && offer["purchaseType"] == 13 {
         ensure!(quantity == 1, "single interlude reset");
         return reset_interlude(master, tables, counters, &offer, at);
@@ -1636,6 +1686,37 @@ fn two_coupon_generations_preserve_storage_and_remaining_balance() -> Result<()>
     Ok(())
 }
 
+#[test]
+fn free_selector_requires_clear_and_shares_one_permanent_choice() -> Result<()> {
+    let mut m = json!({"mstConstant":[{"name":"MAX_PRESENT_BOX_NUM","value":10}],"mstShop":[],"mstShopGroup":[],"mstShopRelease":[]});
+    for id in [7, 8] {
+        rows_mut(&mut m,"mstShop")?.push(json!({"id":id,"baseShopId":id,"eventId":0,"shopType":12,"openedAt":1,"closedAt":900,"prices":[0],"itemIds":[0],"payType":13,"purchaseType":4,"limitNum":1,"setNum":1,"targetIds":[100+id],"defaultLimitCount":0,"defaultLv":1}));
+        rows_mut(&mut m, "mstShopGroup")?.push(json!({"shopId":id,"groupId":91}));
+        for (kind, value) in [(1, 1000011), (82, 91)] {
+            rows_mut(&mut m, "mstShopRelease")?
+                .push(json!({"shopId":id,"condType":kind,"condNum":1,"condValues":[value]}));
+        }
+    }
+    let mut t = json!({"userGame":[{"userId":9,"stone":5}],"userQuest":[],"userShop":[],"battle":[],"userPresentBox":[]});
+    let mut c = BTreeMap::new();
+    let buy = serde_json::from_value(json!({"id":7,"num":1}))?;
+    let other = serde_json::from_value(json!({"id":8,"num":1}))?;
+    assert!(purchase(&m, &mut t, &mut c, &buy, 10).is_err());
+    t["userQuest"] = json!([{"questId":1000011,"clearNum":1,"expireAt":0,"status":0}]);
+    assert!(purchase(&m, &mut t, &mut c, &buy, 900).is_err());
+    let mut missing = m.clone();
+    missing["mstShopGroup"] = json!([]);
+    assert!(purchase(&missing, &mut t, &mut c, &buy, 10).is_err());
+    purchase(&m, &mut t, &mut c, &buy, 10)?;
+    assert_eq!(t["userGame"][0]["stone"], 5);
+    assert_eq!(t["userPresentBox"][0]["objectId"], 107);
+    assert!(purchase(&m, &mut t, &mut c, &buy, 10).is_err());
+    assert!(purchase(&m, &mut t, &mut BTreeMap::new(), &other, 10).is_err());
+    t["userShop"] = json!([]);
+    assert!(purchase(&m, &mut t, &mut c, &other, 10).is_err());
+    assert_eq!(rows(&t, "userPresentBox")?.len(), 1);
+    Ok(())
+}
 #[test]
 fn archive_exchange_credits_present_and_shares_stock() -> Result<()> {
     let m = json!({"mstConstant":[{"name":"MAX_PRESENT_BOX_NUM","value":10}],"mstShop":[{"id":7,"baseShopId":5,"eventId":0,"shopType":16,"openedAt":1,"closedAt":900,"prices":[3],"itemIds":[18],"payType":10,"purchaseType":4,"limitNum":1,"setNum":1,"targetIds":[101],"defaultLimitCount":4,"defaultLv":80}]});

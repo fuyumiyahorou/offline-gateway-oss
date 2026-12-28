@@ -207,6 +207,60 @@ pub fn check_version(fields: &Fields, current: i64) -> Result<Value> {
         json!({"response":[{"nid":"check_date_version","resCode":if stale {"99"} else {"00"},"success":{},"fail":fail}]}),
     )
 }
+#[test]
+fn special_privilege_preserves_start_expiry_and_consumption() -> Result<()> {
+    let m = json!({"mstConstant":[{"name":"COMBINE_LIMIT_SPECIAL_PRIVILEGE_ID","value":100}],"mstPrivilege":[{"id":100,"defaultNum":1,"validTime":90}]});
+    let mut t = json!({"userGame":[{"userId":1,"createdAt":10}],"userPrivilege":[]});
+    for at in [9, 100] {
+        restore_special_privilege(&m, &mut t, at)?;
+        assert!(rows(&t, "userPrivilege")?.is_empty());
+    }
+    restore_special_privilege(&m, &mut t, 99)?;
+    assert_eq!(
+        t["userPrivilege"],
+        json!([{"userId":1,"privilegeId":100,"startedAt":10,"num":1}])
+    );
+    t["userPrivilege"][0]["num"] = json!(0);
+    restore_special_privilege(&m, &mut t, 99)?;
+    assert_eq!(rows(&t, "userPrivilege")?.len(), 1);
+    assert_eq!(t["userPrivilege"][0]["num"], 0);
+    Ok(())
+}
+
+fn privilege_active(rule: &Value, start: i64, at: i64) -> bool {
+    start > 0
+        && at >= start
+        && rule["validTime"]
+            .as_i64()
+            .is_some_and(|duration| at - start < duration)
+}
+
+pub(super) fn restore_special_privilege(master: &Value, tables: &mut Value, at: i64) -> Result<()> {
+    let Ok(id) = constant(master, "COMBINE_LIMIT_SPECIAL_PRIVILEGE_ID") else {
+        return Ok(());
+    };
+    if id <= 0 || list(tables, "userPrivilege").any(|r| r["privilegeId"] == id) {
+        return Ok(());
+    }
+    let Ok(rule) = unique(master, "mstPrivilege", "id", &json!(id)) else {
+        return Ok(());
+    };
+    let game = &tables["userGame"][0];
+    let start = game["createdAt"].as_i64().unwrap_or_default();
+    let owner = game["userId"].clone();
+    if rule["defaultNum"] == 1
+        && owner.as_i64().is_some_and(|v| v > 0)
+        && privilege_active(rule, start, at)
+    {
+        if tables.get("userPrivilege").is_none() {
+            tables["userPrivilege"] = json!([]);
+        }
+        rows_mut(tables, "userPrivilege")?
+            .push(json!({"userId":owner,"privilegeId":id,"startedAt":start,"num":1}));
+    }
+    Ok(())
+}
+
 pub fn special_ascension(
     master: &Value,
     tables: &mut Value,
@@ -220,6 +274,11 @@ pub fn special_ascension(
     let privilege = constant(master, "COMBINE_LIMIT_SPECIAL_PRIVILEGE_ID")?;
     let scope = &tables["userGame"][0]["userId"];
     let eligibility = unique(tables, "userPrivilege", "privilegeId", &json!(privilege))?;
+    let rule = unique(master, "mstPrivilege", "id", &json!(privilege))?;
+    ensure!(
+        privilege_active(rule, n(eligibility, "startedAt")?, at),
+        "special privilege outside validity window"
+    );
     ensure!(
         eligibility["userId"] == *scope && eligibility["num"] == 1,
         "existing unused special privilege required"

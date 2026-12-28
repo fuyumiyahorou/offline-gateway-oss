@@ -52,6 +52,7 @@ pub fn workshop_input(master: &Value) -> Value {
     let names = [
         "mstShop",
         "mstShopRelease",
+        "mstShopGroup",
         "mstShopReset",
         "mstItem",
         "mstSvt",

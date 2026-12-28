@@ -616,6 +616,13 @@ impl Gateway {
             "/shop/purchase" | "/shop/resetPurchaseNum" | "/coinRoom/put"
         ) {
             self.workshop_master = read(&pack.db, "meta", &"shop")?;
+            // Older packs omit group membership from their cached shop projection.
+            if let Some(view) = &mut self.workshop_master
+                && path == "/shop/purchase"
+                && view.get("mstShopGroup").is_none()
+            {
+                view["mstShopGroup"] = pack.tables("mstShopGroup")?["mstShopGroup"].take();
+            }
             if let (Some(view), Some(data)) = (&mut self.workshop_master, &pack.history) {
                 view["_history"] = data.clone();
             }

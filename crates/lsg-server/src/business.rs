@@ -1051,6 +1051,7 @@ impl Gateway {
         let mut counters = slot.counters.clone();
         if matches!(path, "/login/top" | "/home/top") {
             collection::repair(&mut next)?;
+            full_routes::restore_special_privilege(&self.master, &mut next, at)?;
         }
         let active_pickups = if let Some(catalog) = &self.summon_catalog
             && matches!(path, "/login/top" | "/home/top" | "/gacha/draw")
