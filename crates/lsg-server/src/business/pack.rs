@@ -1142,3 +1142,298 @@ mod tests {
         Ok(())
     }
 }
+
+#[test]
+#[ignore = "requires an external compiled runtime"]
+fn gate_exchange_runtime_sweep() -> Result<()> {
+    let db = Arc::new(Mutex::new(Connection::open_with_flags(
+        std::env::var("GATE_AUDIT_DB")?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?));
+    let mut m: Value = read(&db, "meta", &"shop")?;
+    m["_history"] = read(&db, "meta", &"history")?;
+    for key in ["mstEventTutorial", "mstEvent"] {
+        let handle = db.lock().unwrap();
+        let mut stmt = handle.prepare("SELECT data FROM canonical WHERE name=? ORDER BY part")?;
+        let mut bytes = Vec::new();
+        for row in stmt.query_map([key], |r| r.get::<_, Vec<u8>>(0))? {
+            bytes.extend(row?);
+        }
+        m[key] = rmp_serde::from_slice(&bytes)?;
+    }
+    master_view::archive_terminal(&mut m["mstEvent"])?;
+    let at = 1798400000;
+    assert!(
+        !rows(&m, "mstEvent")?
+            .iter()
+            .any(|e| e["endedAt"].as_i64().unwrap() < at
+                && e["finishedAt"].as_i64().unwrap() > at
+                && e["bannerId"] == 0
+                && e["noticeBannerId"] == 0)
+    );
+    let seed = json!({"userGame":[{"userId":1,"qp":5000000,"rarePri":1000}],"battle":[],"userShop":[],"userQuest":[],"userEvent":[],"userItem":[{"userId":1,"itemId":3,"num":9999999}],"userPresentBox":[],"userSvt":[],"userSvtCollection":[]});
+    let buy = |t: &mut Value, c: &mut BTreeMap<String, i64>, id: i64| -> Result<()> {
+        let f = serde_json::from_value(json!({"id":id,"num":1}))?;
+        workshop::purchase(&m, t, c, &f, at).with_context(|| format!("offer {id}"))?;
+        Ok(())
+    };
+    for (event, id, q) in [
+        (80249, 6000312, 1000413),
+        (80300, 6000438, 1000011),
+        (80372, 6000657, 3001100),
+    ] {
+        let mut t = seed.clone();
+        let mut c = BTreeMap::new();
+        let f = serde_json::from_value(json!({"eventId":event,"flagId":1}))?;
+        let call = |t: &mut Value| account::edit(&m, t, "/tutorial/eventFlagSet", &f, at);
+        assert!(call(&mut t).is_err());
+        t["userQuest"] =
+            json!([{"userId":1,"questId":q,"clearNum":1,"status":0,"expireAt":0,"questPhase":99}]);
+        buy(&mut t, &mut c, id)?;
+        call(&mut t)?;
+        call(&mut t)?;
+        assert_eq!(t["userEvent"][0]["tutorial"], 2);
+        assert!(buy(&mut t, &mut c, id).is_err());
+    }
+    let mut unlocked_gates = 0;
+    for offer in rows(&m, "mstShop")?
+        .iter()
+        .filter(|r| r["purchaseType"] == 6)
+    {
+        let id = offer["id"].as_i64().unwrap();
+        let mut t = seed.clone();
+        let mut c = BTreeMap::new();
+        let mut clears = BTreeSet::new();
+        for rule in rows(&m, "mstShopRelease")?
+            .iter()
+            .filter(|r| r["shopId"] == id)
+        {
+            let target = rule["condValues"][0].as_i64().unwrap();
+            match rule["condType"].as_i64().unwrap() {
+                1 | 46 => {
+                    clears.insert(target);
+                }
+                36 => (),
+                113 => {
+                    for inner in rows(&m, "mstCommonRelease")?
+                        .iter()
+                        .filter(|r| r["id"] == target)
+                    {
+                        assert_eq!(inner["condType"], 1);
+                        clears.insert(inner["condId"].as_i64().unwrap());
+                    }
+                }
+                _ => anyhow::bail!("unexpected opening condition for {id}"),
+            }
+        }
+        t["userQuest"]=Value::Array(clears.into_iter().map(|q|json!({"userId":1,"questId":q,"clearNum":1,"questPhase":99,"status":0,"expireAt":0})).collect());
+        buy(&mut t, &mut c, id)?;
+        assert!(workshop::owns_opening(&t, id));
+        unlocked_gates += 1;
+    }
+    assert_eq!(unlocked_gates, 53);
+    println!("verified {unlocked_gates} quest opening offers");
+    let window = workshop::project_master(&m, at)?;
+    let mut choices = 0;
+    for gate in rows(&m, "mstShopRelease")?
+        .iter()
+        .filter(|r| r["condType"] == 39)
+    {
+        let id = gate["shopId"].as_i64().unwrap();
+        let mut unlocked = seed.clone();
+        unlocked["userQuest"] =
+            json!([{"userId":1,"questId":1000011,"clearNum":1,"expireAt":0,"status":0}]);
+        let mut stock = BTreeMap::new();
+        buy(&mut unlocked, &mut stock, id)?;
+        assert_eq!(unlocked["userGame"][0]["rarePri"], 997);
+        let mut count = 0;
+        for rule in rows(&window, "mstShopRelease")?
+            .iter()
+            .filter(|r| r["condType"] == 35 && r["condValues"] == json!([id]))
+        {
+            let product = rule["shopId"].as_i64().unwrap();
+            let offer = rows(&window, "mstShop")?
+                .iter()
+                .find(|r| r["id"] == product)
+                .unwrap();
+            assert!(offer["closedAt"].as_i64().unwrap() > at);
+            let mut t = unlocked.clone();
+            let mut c = stock.clone();
+            t["userShop"] = json!([]);
+            assert!(buy(&mut t, &mut c, product).is_err());
+            t = unlocked.clone();
+            buy(&mut t, &mut c, product)?;
+            assert_eq!(t["userPresentBox"][0]["objectId"], offer["targetIds"][0]);
+            assert!(buy(&mut t, &mut c, product).is_err());
+            assert!(buy(&mut t, &mut c, id).is_err());
+            // Migrated saves may have the redeemed product but no opening row.
+            t["userShop"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|r| r["shopId"] != id);
+            assert!(buy(&mut t, &mut BTreeMap::new(), id).is_err());
+            count += 1;
+        }
+        assert!(count > 0, "no options for {id}");
+        choices += count;
+    }
+    assert_eq!(choices, 96);
+    let live: BTreeSet<_> = rows(&m, "mstItem")?
+        .iter()
+        .filter(|r| r["startedAt"].as_i64().unwrap() <= at && r["endedAt"].as_i64().unwrap() > at)
+        .map(|r| r["id"].as_i64().unwrap())
+        .collect();
+    for shop in rows(&window, "mstShop")?.iter().filter(|r| {
+        r["eventId"] == 0
+            && (r["shopType"] == 2 || r["shopType"] == 3)
+            && r["purchaseType"] == 1
+            && r["openedAt"].as_i64().unwrap() <= at
+            && r["closedAt"].as_i64().unwrap() > at
+    }) {
+        assert!(
+            rows(shop, "targetIds")?
+                .iter()
+                .all(|v| live.contains(&v.as_i64().unwrap()))
+        );
+    }
+    println!("verified {choices} selection products and all projected item windows");
+    let mut archive = 0;
+    for r in rows(&m, "mstShop")?.iter().filter(|r| r["shopType"] == 16) {
+        let mut t = seed.clone();
+        let mut c = BTreeMap::new();
+        buy(&mut t, &mut c, r["id"].as_i64().unwrap())?;
+        assert_eq!(t["userPresentBox"][0]["objectId"], r["targetIds"][0]);
+        archive += 1;
+    }
+    let mut ids: Vec<_> = rows(&m, "mstShop")?
+        .iter()
+        .filter(|r| r["eventId"] == 80292 || r["eventId"] == 80379)
+        .map(|r| r["id"].as_i64().unwrap())
+        .collect();
+    ids.sort_by_key(|id| (*id == 80292017, *id == 80292016, *id));
+    assert_eq!(ids.len(), 41);
+    let mut t = seed.clone();
+    let mut c = BTreeMap::new();
+    t["userItem"] = json!([{"userId":1,"itemId":94050903,"num":100000},{"userId":1,"itemId":94050902,"num":100000},{"userId":1,"itemId":94071905,"num":1}]);
+    t["userQuest"]=Value::Array(rows(&m,"mstShopRelease")?.iter().filter(|r|r["condType"]==1 && ids.iter().any(|id|r["shopId"]==*id)).map(|r|json!({"userId":1,"questId":r["condValues"][0],"clearNum":1,"expireAt":0,"status":0})).collect());
+    for id in &ids {
+        assert!(buy(&mut t, &mut c, *id).is_err());
+    }
+    t["userShop"] =
+        json!([{"userId":1,"shopId":6000420,"num":1},{"userId":1,"shopId":6000668,"num":1}]);
+    for id in ids {
+        if id == 80292017 {
+            let mut bad = t.clone();
+            bad["userGame"][0]["qp"] = json!(0);
+            let copy = bad.clone();
+            let before = c.clone();
+            assert!(buy(&mut bad, &mut c, id).is_err());
+            assert_eq!(bad, copy);
+            assert_eq!(c, before);
+        }
+        buy(&mut t, &mut c, id)?;
+    }
+    assert_eq!(t["userItem"][0]["num"], 100000);
+    assert_eq!(t["userItem"][2]["num"], 1);
+    assert_eq!(t["userGame"][0]["qp"], 4890000);
+    assert!(buy(&mut t, &mut c, 80292017).is_err());
+    buy(&mut t, &mut c, 80292000)?;
+    buy(&mut t, &mut c, 80292017)?;
+    assert_eq!(t["userItem"][0]["num"], 100000);
+    println!("3 tutorial gates, 41 interlude offers, {archive} archive offers verified");
+    Ok(())
+}
+#[test]
+#[ignore = "requires the externally compiled local runtime"]
+fn historical_exchange_runtime_sweep() -> Result<()> {
+    let db = Arc::new(Mutex::new(Connection::open_with_flags(
+        std::env::var("GATE_AUDIT_DB")?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?));
+    let mut master: Value = read(&db, "meta", &"shop")?;
+    master["_history"] = read(&db, "meta", &"history")?;
+    let mut tested = BTreeSet::new();
+    let mut guarded = 0;
+    for family in rows(&master, "_history")? {
+        let Some(offers) = family["shopIds"].as_array() else {
+            continue;
+        };
+        for id in offers {
+            let offer = rows(&master, "mstShop")?
+                .iter()
+                .find(|r| r["id"] == *id)
+                .context("offer")?;
+            let limit = offer["limitNum"].as_i64().context("stock")?;
+            let bounded = !rows(family, "refresh")?.contains(&offer["baseShopId"]) && limit > 0;
+            let qty = if bounded { limit } else { 1 };
+            let pay = offer["itemIds"][0].clone();
+            let cost = offer["prices"][0].as_i64().context("cost")? * qty;
+            let mut tables = json!({"userGame":[{"userId":1,"qp":0,"stone":0,"freeStone":0}],
+                "userItem":[{"userId":1,"itemId":pay,"num":cost+1}],
+                "battle":[],"userShop":[],"userSvtCollection":[],"userCommandCode":[],
+                "userSvtCoin":[],"userPresentBox":[],"userEquip":[]});
+            let mut counters = BTreeMap::new();
+            historical::activate(family, &mut counters)?;
+            let fields = serde_json::from_value(json!({"id":id,"num":qty}))?;
+            workshop::purchase(&master, &mut tables, &mut counters, &fields, 1797242000)
+                .with_context(|| format!("failed offer {id}"))?;
+            assert_eq!(tables["userItem"][0]["num"], 1, "payment {id}");
+            assert_eq!(tables["userShop"][0]["num"], qty, "stock {id}");
+            let target = &offer["targetIds"][0];
+            let amount = offer["setNum"].as_i64().context("amount")? * qty;
+            match offer["purchaseType"].as_i64().context("kind")? {
+                1 => {
+                    let item = rows(&master, "mstItem")?
+                        .iter()
+                        .find(|r| r["id"] == *target)
+                        .context("item")?;
+                    if item["type"] == 29 {
+                        assert_eq!(tables["userSvtCoin"][0]["num"], amount);
+                    } else if *target == 1 {
+                        assert_eq!(tables["userGame"][0]["qp"], amount);
+                    } else {
+                        assert!(
+                            rows(&tables, "userItem")?
+                                .iter()
+                                .any(|r| r["itemId"] == *target && r["num"] == amount)
+                                || rows(&tables, "userPresentBox")?
+                                    .iter()
+                                    .any(|r| r["objectId"] == *target && r["num"] == amount),
+                            "item {id}"
+                        );
+                    }
+                }
+                2 => assert_eq!(tables["userEquip"][0]["equipId"], *target),
+                4 | 19 => {
+                    assert_eq!(tables["userPresentBox"][0]["objectId"], *target);
+                    assert_eq!(tables["userPresentBox"][0]["num"], amount);
+                }
+                14 => assert_eq!(
+                    tables["userSvtCollection"][0]["costumeIds"][0],
+                    -(target.as_i64().context("costume")? % 100)
+                ),
+                _ => anyhow::bail!("unexpected exchange {id}"),
+            }
+            if bounded {
+                let key = format!("history:unique:shop:{}", offer["baseShopId"]);
+                assert_eq!(counters[&key], limit);
+                // Simulate a missing native stock record without losing the account guard.
+                tables["userShop"] = json!([]);
+                tables["userItem"][0]["num"] = json!(cost + 1);
+                counters.retain(|k, _| k.starts_with("history:"));
+                assert!(
+                    workshop::purchase(&master, &mut tables, &mut counters, &fields, 1797242001)
+                        .is_err()
+                );
+                guarded += 1;
+            }
+            assert!(tested.insert(id.as_i64().context("shop id")?));
+        }
+    }
+    println!(
+        "local purchased {} offers, checked {guarded} persistent stock caps",
+        tested.len()
+    );
+    assert!(!tested.is_empty());
+    Ok(())
+}

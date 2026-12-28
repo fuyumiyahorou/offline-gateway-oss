@@ -369,17 +369,25 @@ pub fn edit(
                         .any(|r| r["eventId"] == event
                             && (r["flagType"] == flag || r["num"] == flag))
                         || (event, flag) == (80355, 1)
-                        // The permanent edition lacks the original event's tutorial row.
-                        || (path == "/tutorial/eventFlagSet" && (event, flag) == (80300, 1)
-                            && rows(tables, "userShop")?.iter().any(|r|
-                                r["shopId"] == 6000438
-                                && r["userId"].as_u64().is_some_and(|id| id > 0 && tables["userGame"][0]["userId"] == id)
-                                && r["num"].as_i64().is_some_and(|v| v > 0)))),
+                        || (path == "/tutorial/eventFlagSet"
+                            && flag == 1
+                            && match event {
+                                80249 => workshop::owns_opening(tables, 6000312),
+                                80300 => workshop::owns_opening(tables, 6000438),
+                                80372 => workshop::owns_opening(tables, 6000657),
+                                _ => false,
+                            })),
                 "unknown master tutorial coordinate"
             );
             let scope = tables["userGame"][0]["userId"].clone();
             let events = rows_mut(tables, "userEvent")?;
-            if !events.iter().any(|r| r["eventId"] == event) {
+            let mut matching = events.iter().filter(|r| r["eventId"] == event);
+            if let Some(row) = matching.next() {
+                ensure!(
+                    row["userId"] == scope && matching.next().is_none(),
+                    "foreign or duplicate tutorial row"
+                );
+            } else {
                 events.push(json!({"userId":scope,"eventId":event,"flag":0,"scriptFlag":0,"tutorial":0,"tutorial2":0,"value":0,"createdAt":at,"updatedAt":at}));
             }
             let row = events
@@ -387,7 +395,9 @@ pub fn edit(
                 .find(|r| r["eventId"] == event)
                 .context("event")?;
             let word = if flag <= 64 { "tutorial" } else { "tutorial2" };
-            let old = row[word]
+            let old = row
+                .get(word)
+                .unwrap_or(&json!(0))
                 .as_u64()
                 .or_else(|| row[word].as_i64().map(|v| v as u64))
                 .context("event tutorial word")?;
@@ -1102,5 +1112,25 @@ fn permanent_gate_tutorial_requires_its_own_purchase() -> Result<()> {
     call(&mut t, 80300, 1)?;
     assert_eq!(t, once);
     assert_eq!(t["userEvent"][0]["eventId"], 80300);
+    Ok(())
+}
+
+#[test]
+fn purchased_tutorial_is_scoped_and_preserves_existing_flags() -> Result<()> {
+    let master = json!({"mstEventTutorial":[]});
+    for (event, shop) in [(80249, 6000312), (80300, 6000438), (80372, 6000657)] {
+        let fields = serde_json::from_value(json!({"eventId":event,"flagId":1}))?;
+        let mut t = json!({"userGame":[{"userId":9}],"userShop":[{"userId":9,"shopId":shop,"num":1}],"userEvent":[{"userId":8,"eventId":event,"tutorial2":8}]});
+        let path = "/tutorial/eventFlagSet";
+        assert!(edit(&master, &mut t, path, &fields, 1).is_err());
+        t["userEvent"][0]["userId"] = json!(9);
+        assert!(edit(&master, &mut t, "/tutorial/eventSet", &fields, 1).is_err());
+        t["userShop"][0]["num"] = json!(0);
+        assert!(edit(&master, &mut t, path, &fields, 1).is_err());
+        t["userShop"][0]["num"] = json!(1);
+        edit(&master, &mut t, path, &fields, 1)?;
+        assert_eq!(t["userEvent"][0]["tutorial"], 2);
+        assert_eq!(t["userEvent"][0]["tutorial2"], 8);
+    }
     Ok(())
 }

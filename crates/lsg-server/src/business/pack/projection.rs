@@ -143,6 +143,22 @@ impl Pack {
         self.identity = next.identity.clone();
         Ok(count)
     }
+    fn projected_table(&self, table: &str) -> Result<Value> {
+        Ok(if let Some(file) = self.override_path(table) {
+            rmp_serde::from_slice(&std::fs::read(file)?)?
+        } else {
+            let db = self.db.lock().map_err(|_| anyhow::anyhow!("pack"))?;
+            let mut stmt =
+                db.prepare_cached("SELECT data FROM canonical WHERE name=? ORDER BY part")?;
+            let mut rows = stmt.query([table])?;
+            let mut bytes = Vec::new();
+            while let Some(row) = rows.next()? {
+                bytes.extend_from_slice(row.get_ref(0)?.as_blob()?);
+            }
+            rmp_serde::from_slice(&bytes)?
+        })
+    }
+
     fn override_path(&self, k: &str) -> Option<PathBuf> {
         let layer = self.layer.as_ref()?;
         layer.names.contains(k).then(|| layer.dir.path().join(k))
@@ -184,7 +200,11 @@ impl Pack {
                 };
             }
             let projected = match group {
-                0 => workshop::project_master(&window, at)?,
+                0 => workshop::project_with_items(
+                    &window,
+                    &json!({"mstItem":self.projected_table("mstItem")?}),
+                    at,
+                )?,
                 1 => {
                     if let Some((catalog, active, weekly)) = catalog {
                         let mode = if g.config.business.economy == "offline_boosted" {
@@ -223,19 +243,7 @@ impl Pack {
             if !names.contains(table) {
                 continue;
             }
-            let mut view: Value = if let Some(file) = self.override_path(table) {
-                rmp_serde::from_slice(&std::fs::read(file)?)?
-            } else {
-                let db = self.db.lock().map_err(|_| anyhow::anyhow!("pack"))?;
-                let mut stmt =
-                    db.prepare_cached("SELECT data FROM canonical WHERE name=? ORDER BY part")?;
-                let mut rows = stmt.query([table])?;
-                let mut bytes = Vec::new();
-                while let Some(row) = rows.next()? {
-                    bytes.extend_from_slice(row.get_ref(0)?.as_blob()?);
-                }
-                rmp_serde::from_slice(&bytes)?
-            };
+            let mut view = self.projected_table(table)?;
             if table == "mstEvent" {
                 master_view::archive_terminal(&mut view)?;
             } else if table == "mstWarAdd" {

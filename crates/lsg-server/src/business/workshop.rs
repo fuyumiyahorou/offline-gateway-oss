@@ -211,7 +211,10 @@ pub(super) fn scalar(
     num: i64,
     depth: usize,
 ) -> Result<bool> {
-    let shop = || list(tables, "userShop").find(|r| r["shopId"] == value);
+    let shop = || {
+        list(tables, "userShop")
+            .find(|r| r["shopId"] == value && r["userId"] == tables["userGame"][0]["userId"])
+    };
     Ok(match kind {
         0 => true,
         1 => clear(tables, value, None),
@@ -221,7 +224,7 @@ pub(super) fn scalar(
         37 => shop().is_none_or(|r| n(r, "num") == 0),
         38 => !owns(tables, value),
         39 => list(master, "mstShop")
-            .find(|r| r["eventId"] == value)
+            .find(|r| r["eventId"] == value && r["purchaseType"] == 4)
             .is_some_and(|s| {
                 list(tables, "userShop")
                     .find(|r| r["shopId"] == s["baseShopId"])
@@ -391,6 +394,183 @@ fn family(master: &Value, offer: &Value) -> Result<String> {
     }
     Ok(digest(&serde_json::to_vec(&body)?))
 }
+pub(super) fn owns_opening(tables: &Value, shop: i64) -> bool {
+    let owner = &tables["userGame"][0]["userId"];
+    let mut rows = list(tables, "userShop").filter(|r| r["shopId"] == shop);
+    owner.as_u64().is_some_and(|id| id > 0)
+        && rows
+            .next()
+            .is_some_and(|r| r["userId"] == *owner && n(r, "num") > 0)
+        && rows.next().is_none()
+}
+
+// Permanent interludes use the event shop protocol without an archive cycle.
+fn interlude_opening(row: &Value) -> Option<i64> {
+    if row["shopType"] != 1 || row["baseShopId"] != row["id"] {
+        return None;
+    }
+    match (
+        n(row, "eventId"),
+        n(row, "id"),
+        n(row, "purchaseType"),
+        n(row, "payType"),
+    ) {
+        (80292, 80292000..=80292016 | 80292018..=80292022 | 80292100..=80292115, 1, 6)
+        | (80292, 80292017, 13, 2)
+        | (80292, 80292116, 1, 2) => Some(6000420),
+        (80379, 80379001 | 80379002, 5, 6) => Some(6000668),
+        _ => None,
+    }
+}
+
+fn reset_interlude(
+    master: &Value,
+    tables: &mut Value,
+    counters: &mut BTreeMap<String, i64>,
+    offer: &Value,
+    at: i64,
+) -> Result<Value> {
+    let mut next = tables.clone();
+    let mut ledger = counters.clone();
+    let owner = next["userGame"][0]["userId"].clone();
+    let mut seen = BTreeSet::new();
+    let mut refund = 0_i64;
+    for target in rows(offer, "targetIds")? {
+        let id = target.as_i64().context("reset target")?;
+        ensure!(
+            seen.insert(id) && matches!(id,80292000..=80292016 | 80292018..=80292022),
+            "invalid reset list"
+        );
+        let item = list(master, "mstShop")
+            .find(|r| r["id"] == id)
+            .context("reset offer")?;
+        ensure!(
+            interlude_opening(item) == Some(6000420)
+                && item["itemIds"] == json!([94050903])
+                && item["limitNum"] == 1
+                && item["setNum"] == 1
+                && rows(item, "targetIds")?.len() == 1,
+            "invalid reset product"
+        );
+        let (key, count, _) = stock(master, &next, &ledger, item, at)?;
+        if count == 0 {
+            continue;
+        }
+        ensure!(owns_opening(&next, id), "invalid purchase owner");
+        let product = item["targetIds"][0].as_i64().context("reset product")?;
+        spend_item(&mut next, "userItem", "itemId", product, 1, at)?;
+        let price = item["prices"][0]
+            .as_i64()
+            .filter(|p| *p > 0)
+            .context("reset price")?;
+        refund = refund.checked_add(price).context("refund overflow")?;
+        let record = rows_mut(&mut next, "userShop")?
+            .iter_mut()
+            .find(|r| r["shopId"] == id && r["userId"] == owner)
+            .context("reset record")?;
+        record["num"] = json!(0);
+        record["flag"] = json!(n(record, "flag") & !2);
+        record["updatedAt"] = json!(at);
+        ledger.insert(key, 0);
+    }
+    ensure!(seen.len() == 22 && refund > 0, "empty or incomplete reset");
+    debit(&mut next, offer, 1, false, at)?;
+    credit(master, &mut next, 94050903, refund, at)?;
+    *tables = next;
+    *counters = ledger;
+    Ok(json!({}))
+}
+// (opening shop, permanent edition, gift reference, inventory ticket).
+// The compiled shop view omits mstGift. Keep its reviewed single-item mappings
+// here rather than confusing gift IDs with inventory IDs.
+const SELECTIONS: [(i64, i64, i64, i64); 11] = [
+    (6000104, 80009, 0, 0),
+    (6000189, 80052, 94022401, 94022401),
+    (6000208, 80032, 94024801, 94024801),
+    (6000285, 80243, 94034606, 94034606),
+    (6000385, 80279, 700195, 94046506),
+    (6000506, 80317, 700233, 94056506),
+    (6000617, 80366, 700317, 94067501),
+    (6000766, 80427, 700427, 94081806),
+    (6000897, 80463, 700581, 94093305),
+    (6001059, 80528, 700747, 94141505),
+    (6001232, 80605, 700893, 94154402),
+];
+
+fn selection_gate(row: &Value) -> Option<i64> {
+    if row["purchaseType"] != 4 || row["limitNum"] != 1 || row["setNum"] != 1 {
+        return None;
+    }
+    SELECTIONS.iter().find_map(|&(shop, event, _, ticket)| {
+        (row["eventId"] == event
+            && if ticket == 0 {
+                row["shopType"] == 2 && row["payType"] == 4
+            } else {
+                row["shopType"] == 1 && row["payType"] == 6 && row["itemIds"] == json!([ticket])
+            })
+        .then_some(shop)
+    })
+}
+
+fn selection_ticket(master: &Value, row: &Value) -> Result<Option<i64>> {
+    let Some(&(_, event, gift, ticket)) = SELECTIONS.iter().find(|s| row["id"] == s.0) else {
+        return Ok(None);
+    };
+    ensure!(
+        row["shopType"] == 3
+            && row["limitNum"] == 1
+            && row["baseShopId"] == row["id"]
+            && row["setNum"] == 1
+            && row["payType"] == 10,
+        "invalid selection gate"
+    );
+    if ticket == 0 {
+        ensure!(
+            row["purchaseType"] == 7 && row["targetIds"] == json!([event]),
+            "invalid selection right"
+        );
+        return Ok(None);
+    }
+    ensure!(
+        row["purchaseType"] == 5 && rows(row, "targetIds")?.len() == 1,
+        "invalid selection bundle"
+    );
+    let parts: Vec<_> = list(master, "mstSetItem")
+        .filter(|r| r["id"] == row["targetIds"][0])
+        .collect();
+    let kind = if ticket == 94024801 { 18 } else { 20 };
+    ensure!(
+        parts.len() == 2
+            && parts.iter().all(|r| r["setNum"] == 1)
+            && parts
+                .iter()
+                .any(|r| r["purchaseType"] == 7 && r["targetId"] == event)
+            && parts
+                .iter()
+                .any(|r| r["purchaseType"] == kind && r["targetId"] == gift),
+        "selection bundle mismatch"
+    );
+    Ok(Some(ticket))
+}
+
+fn available_items(master: &Value, at: i64) -> BTreeSet<i64> {
+    list(master, "mstItem")
+        .filter(|r| n(r, "startedAt") <= at && at < n(r, "endedAt"))
+        .map(|r| n(r, "id"))
+        .collect()
+}
+
+fn deliverable(row: &Value, available: &BTreeSet<i64>) -> bool {
+    if let Some(&(_, _, _, ticket)) = SELECTIONS
+        .iter()
+        .find(|s| row["id"] == s.0 || row["eventId"] == s.1)
+    {
+        return ticket == 0 || available.contains(&ticket);
+    }
+    row["purchaseType"] != 1
+        || list(row, "targetIds").all(|v| v.as_i64().is_some_and(|id| available.contains(&id)))
+}
+
 fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Result<Value> {
     let row = list(master, "mstShop")
         .find(|r| r["id"] == id)
@@ -414,6 +594,20 @@ fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Re
                 && n(row, "openedAt") <= at
                 && at < n(row, "closedAt"),
             "invalid archive target or period"
+        );
+        return Ok(row.clone());
+    }
+    if selection_gate(row).is_some() {
+        ensure!(
+            n(row, "openedAt") <= at && deliverable(row, &available_items(master, at)),
+            "selection closed"
+        );
+        return Ok(row.clone());
+    }
+    if interlude_opening(row).is_some() {
+        ensure!(
+            n(row, "openedAt") <= at && at < n(row, "closedAt"),
+            "interlude shop closed"
         );
         return Ok(row.clone());
     }
@@ -799,8 +993,23 @@ pub fn purchase(
     let quantity = number(fields, "num")?;
     ensure!((1..=10000).contains(&quantity), "shop quantity bound");
     let offer = offer(master, id, at, counters)?;
+    let opening = interlude_opening(&offer).or_else(|| selection_gate(&offer));
+    let ticket = selection_ticket(master, &offer)?;
+    if ticket.is_some() || (offer["purchaseType"] == 1 && matches!(n(&offer, "shopType"), 2 | 3)) {
+        ensure!(
+            deliverable(&offer, &available_items(master, at)),
+            "expired shop reward"
+        );
+    }
+    if let Some(shop) = opening {
+        ensure!(owns_opening(tables, shop), "interlude not purchased");
+    }
     for r in list(master, "mstShopRelease").filter(|r| r["shopId"] == id) {
         ensure!(release(master, tables, r)?, "shop release closed");
+    }
+    if opening.is_some() && offer["purchaseType"] == 13 {
+        ensure!(quantity == 1, "single interlude reset");
+        return reset_interlude(master, tables, counters, &offer, at);
     }
     let free = n(&offer, "freeShopCondId") > 0
         && at >= n(&offer, "freeShopReleaseDate")
@@ -824,7 +1033,7 @@ pub fn purchase(
     }
     // Non-refreshable event stock survives a manual cycle reset, even
     // if the native userShop row was dropped during a save migration.
-    if offer["shopType"] == 1 && n(&offer, "limitNum") > 0 {
+    if opening.is_none() && offer["shopType"] == 1 && n(&offer, "limitNum") > 0 {
         let family = list(master, "_history")
             .find(|f| list(f, "shopIds").any(|v| v == &offer["id"]))
             .context("missing history offer")?;
@@ -905,6 +1114,9 @@ pub fn purchase(
                 targets[0].as_i64().context("costume identity")?,
                 at,
             )?;
+        }
+        5 if ticket.is_some() => {
+            credit(master, tables, ticket.context("selection ticket")?, 1, at)?
         }
         _ => gifted = issue(master, tables, counters, &offer, quantity, at)?,
     }
@@ -1190,7 +1402,12 @@ pub fn boosted_master(master: &Value) -> Result<Value> {
 /// Permanent catalogue windows are presentation changes; no account counters
 /// or source rows are rewritten when a month changes.
 pub fn project_master(master: &Value, at: i64) -> Result<Value> {
+    project_with_items(master, master, at)
+}
+pub(super) fn project_with_items(master: &Value, items: &Value, at: i64) -> Result<Value> {
     let mut projected = master.clone();
+    let available = available_items(items, at);
+    let mut gates = Vec::new();
     let mut groups: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     for row in list(master, "mstShop")
         .filter(|r| r["eventId"] == 0 && monthly(r) && n(r, "openedAt") <= at)
@@ -1200,9 +1417,23 @@ pub fn project_master(master: &Value, at: i64) -> Result<Value> {
         *entry = (*entry).max((n(row, "openedAt"), n(row, "id")));
     }
     for row in rows_mut(&mut projected, "mstShop")? {
+        if let Some(shop) = selection_gate(row) {
+            if deliverable(row, &available) && list(master, "mstShop").any(|r| r["id"] == shop) {
+                row["closedAt"] = json!(i32::MAX);
+                gates.push((n(row, "id"), shop));
+            }
+            continue;
+        }
         if row["eventId"] != 0
             || !matches!(n(row, "shopType"), 2 | 3 | 4 | 5 | 6 | 8 | 11 | 13 | 15)
         {
+            continue;
+        }
+        if matches!(n(row, "shopType"), 2 | 3)
+            && n(row, "openedAt") <= at
+            && !deliverable(row, &available)
+        {
+            row["closedAt"] = json!(n(row, "closedAt").min(at - 1));
             continue;
         }
         if monthly(row) {
@@ -1224,6 +1455,15 @@ pub fn project_master(master: &Value, at: i64) -> Result<Value> {
         }
     }
 
+    for (id, shop) in gates {
+        let releases = rows_mut(&mut projected, "mstShopRelease")?;
+        if !releases
+            .iter()
+            .any(|r| r["shopId"] == id && r["condType"] == 35 && r["condValues"] == json!([shop]))
+        {
+            releases.push(json!({"shopId":id,"condType":35,"condValues":[shop],"condNum":1,"priority":0,"isClosedDisp":false,"closedMessage":"","closedItemName":""}));
+        }
+    }
     Ok(projected)
 }
 
@@ -1286,5 +1526,35 @@ fn event_exchange_requires_activation_and_uses_native_stock() -> Result<()> {
     assert_eq!(tables["userItem"][0]["num"], 100);
     master["_history"][0]["shopIds"] = json!([]);
     assert!(offer(&master, 7, 10, &counts).is_err());
+    Ok(())
+}
+
+#[test]
+fn expired_shop_rewards_stay_closed_even_after_monthly_refresh() -> Result<()> {
+    let m = json!({"mstShop":[
+        {"id":1,"eventId":0,"shopType":2,"purchaseType":1,"limitNum":1,"targetIds":[9],"openedAt":1,"closedAt":20},
+        {"id":2,"eventId":0,"shopType":3,"purchaseType":1,"limitNum":1,"targetIds":[9],"openedAt":1,"closedAt":20,"flag":4096},
+        {"id":3,"eventId":0,"shopType":2,"purchaseType":1,"limitNum":1,"targetIds":[10],"openedAt":1,"closedAt":20}],
+        "mstItem":[{"id":9,"startedAt":1,"endedAt":25},{"id":10,"startedAt":1,"endedAt":100}]});
+    let projected = project_master(&m, 25)?;
+    assert_eq!(projected["mstShop"][0]["closedAt"], 20);
+    assert_eq!(projected["mstShop"][1]["closedAt"], 20);
+    assert!(projected["mstShop"][2]["closedAt"].as_i64().unwrap() > 25);
+    Ok(())
+}
+
+#[test]
+fn interlude_exchange_requires_owned_opening_and_uses_normal_stock() -> Result<()> {
+    let m = json!({"mstShop":[{"id":80292000,"baseShopId":80292000,"eventId":80292,"shopType":1,"purchaseType":1,"limitNum":1,"setNum":1,"targetIds":[94050909],"itemIds":[94050903],"payType":6,"prices":[15000],"openedAt":1,"closedAt":999}],
+      "mstItem":[{"id":94050909,"eventId":0,"type":15,"startedAt":1,"endedAt":999,"isPresent":false}]});
+    let mut t = json!({"userGame":[{"userId":9}],"userShop":[{"userId":8,"shopId":6000420,"num":1}],"userItem":[{"userId":9,"itemId":94050903,"num":30000}]});
+    let mut c = BTreeMap::new();
+    let f = serde_json::from_value(json!({"id":80292000,"num":1}))?;
+    assert!(purchase(&m, &mut t, &mut c, &f, 2).is_err());
+    t["userShop"][0]["userId"] = json!(9);
+    purchase(&m, &mut t, &mut c, &f, 2)?;
+    assert!(purchase(&m, &mut t, &mut c, &f, 2).is_err());
+    assert_eq!(t["userItem"][0]["num"], 15000);
+    assert_eq!(t["userItem"][1]["num"], 1);
     Ok(())
 }
