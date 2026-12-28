@@ -450,3 +450,7 @@ Copy-Item .\dist\local-state-gateway-arm64-demo.apk "$kit\companion.apk"
 本次兼容修复按关卡资料核对七场个人战与一场变身战的掉落，变身前后重复出现的记录只按实际位置计算。另有四场限时讨伐改为通关对应前置关卡后个人可打一次，不需要联机或重置存档。原来排除的共享重复战仍然关闭。
 
 仅恢复主线重玩入口时，运行 `python scripts/replay_banners.py manifest.json output.json --restore-root SPRITE`。将 SPRITE 换成自备图集中原入口的独立精灵名。工具只改输出清单的两个入口别名，保留章节。还需由数据包制作者重新打包图集并更新索引和路由。程序不含图片，只有新版程序无法补回缺失的素材。
+
+## 可选的发行包测试（仅供打包者使用）
+
+运行 scripts/package_clean_release.ps1 前，把环境变量 GATE_AUDIT_DB 设为自备 runtime_master.sqlite 的绝对路径，即可额外运行两项只读兑换测试。普通玩家无需设置。

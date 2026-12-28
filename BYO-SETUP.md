@@ -104,7 +104,7 @@ Optional peer synchronization uses `network.wireless_host`, the TLS port, a matc
 
 ## 4. Package a clean checkout
 
-Windows packaging needs Git, PowerShell, Python 3.11 or newer, OpenSSL, the Rust documentation component and the cached archives for the full lockfile. Run `./scripts/package_clean_release.ps1 -Python python` from a clean commit. The script runs all gates and an isolated HTTP and TLS smoke test before publishing under `dist`. It inventories the locked graph, distinguishes active Cargo artifacts from inactive packages, checks archive digests, and records the source commit, toolchain, gate results and file hashes in `RELEASE-MANIFEST.json`. The archive excludes runtime profiles, logs and test data.
+Windows packaging needs Git, PowerShell, Python 3.11 or newer, OpenSSL, the Rust documentation component and the cached archives for the full lockfile. Run `./scripts/package_clean_release.ps1 -Python python` from a clean commit. To include both optional exchange sweeps, set GATE_AUDIT_DB to the absolute path of your compiled runtime_master.sqlite before packaging. The tests open it read-only. The script runs all gates and an isolated HTTP and TLS smoke test before publishing under `dist`. It inventories the locked graph, distinguishes active Cargo artifacts from inactive packages, checks archive digests, and records the source commit, toolchain, gate results and file hashes in `RELEASE-MANIFEST.json`. The archive excludes runtime profiles, logs and test data.
 
 ## Story replay menus
 

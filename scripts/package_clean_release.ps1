@@ -244,7 +244,8 @@ def build():
     filtered = json.loads(run(*meta, "--filter-platform", host))
     gate(gates, "format", "cargo", "fmt", "--check")
     gate(gates, "clippy", "cargo", "clippy", "--all-targets", "--", "-D", "warnings")
-    gate(gates, "tests", "cargo", "test", "--workspace", "--release")
+    audit = ["--features", "lsg-server/runtime-audit"] if os.getenv("GATE_AUDIT_DB") else []
+    gate(gates, "tests", "cargo", "test", "--workspace", "--release", *audit)
     output = gate(gates, "build", "cargo", "build", "--offline", "--locked", "--release",
                   "--bin", "lsg-server", "--message-format=json-render-diagnostics")
     artifacts = [json.loads(line) for line in output.splitlines()]

@@ -3,6 +3,9 @@ name = "lsg-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+[features]
+runtime-audit = []
+
 [dependencies]
 story-dlc = { path = "../story-dlc" }
 lsg-files = { path = "../lsg-files" }

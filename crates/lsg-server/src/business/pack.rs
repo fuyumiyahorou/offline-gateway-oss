@@ -1143,8 +1143,8 @@ mod tests {
     }
 }
 
+#[cfg(feature = "runtime-audit")]
 #[test]
-#[ignore = "requires an external compiled runtime"]
 fn gate_exchange_runtime_sweep() -> Result<()> {
     let db = Arc::new(Mutex::new(Connection::open_with_flags(
         std::env::var("GATE_AUDIT_DB")?,
@@ -1343,8 +1343,8 @@ fn gate_exchange_runtime_sweep() -> Result<()> {
     println!("3 tutorial gates, 41 interlude offers, {archive} archive offers verified");
     Ok(())
 }
+#[cfg(feature = "runtime-audit")]
 #[test]
-#[ignore = "requires the externally compiled local runtime"]
 fn historical_exchange_runtime_sweep() -> Result<()> {
     let db = Arc::new(Mutex::new(Connection::open_with_flags(
         std::env::var("GATE_AUDIT_DB")?,
