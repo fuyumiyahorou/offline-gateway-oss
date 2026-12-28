@@ -791,7 +791,25 @@ impl Gateway {
             | "/present/list"
             | "/mission/top"
             | "/mission/list" => Ok(json!({})),
-            "/present/receive" => p.tables("mstSvtExp mstCommandCode"),
+            "/present/receive" => {
+                // The resident index contains only form zero. Load all forms for
+                // selected cards, including form zero used by the card constructor.
+                let fields = lsg_crypto_codec::parse_form(raw)?;
+                let ids = array_field(&fields, "presentIds")?;
+                ensure!(
+                    (1..=100).contains(&ids.len()),
+                    "present batch outside limit"
+                );
+                let mut v = p.tables("mstSvtExp mstCommandCode")?;
+                let cards = self
+                    .slots
+                    .iter()
+                    .flat_map(|slot| training::list(&slot.tables, "userPresentBox"))
+                    .filter(|g| g["giftType"] == 1 && ids.contains(&g["presentId"]))
+                    .filter_map(|g| g["objectId"].as_i64());
+                v["mstSvtLimit"] = p.group("mstSvtLimit", cards)?;
+                Ok(v)
+            }
             "/gacha/draw" => {
                 let f = lsg_crypto_codec::parse_form(raw)?;
                 let gid = number(&f, "gachaId")?;

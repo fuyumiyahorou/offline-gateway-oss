@@ -163,6 +163,59 @@ fn credit(master: &Value, t: &mut Value, scope: i64, id: i64, qty: i64, at: i64)
     row["updatedAt"] = json!(at);
     Ok(())
 }
+const COPY_QUESTS: std::ops::RangeInclusive<i64> = 94052502..=94052506;
+const COPY_CARD: i64 = 702800;
+fn copy_key(quest: i64) -> String {
+    format!("interlude:copy:{quest}:{COPY_CARD}")
+}
+
+// Old builds issued at most one body across five clears. Never infer missing
+// copies from current inventory: consumed, sold or stored cards still count.
+pub(super) fn recover_copies(
+    master: &Value,
+    t: &mut Value,
+    counts: &mut BTreeMap<String, i64>,
+    at: i64,
+) -> Result<()> {
+    if counts.get("interlude:first-body:702800") != Some(&1) || !workshop::owns_opening(t, 6000438)
+    {
+        return Ok(());
+    }
+    let owner = n(&t["userGame"][0], "userId")?;
+    let cleared = |q: i64| {
+        training::list(t, "userQuest").any(|r| {
+            r["userId"] == owner
+                && r["questId"] == q
+                && r["clearNum"].as_i64().is_some_and(|v| v > 0)
+        })
+    };
+    if !cleared(*COPY_QUESTS.start()) {
+        return Ok(());
+    }
+    let pending: Vec<_> = COPY_QUESTS
+        .skip(1)
+        .filter(|&q| cleared(q) && !counts.contains_key(&copy_key(q)))
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let Some(cap) = training::list(master, "mstConstant")
+        .find(|v| v["name"] == "MAX_PRESENT_BOX_NUM")
+        .and_then(|r| r["value"].as_u64())
+    else {
+        return Ok(());
+    };
+    for q in pending {
+        if rows(t, "userPresentBox")?.len() as u64 >= cap {
+            break;
+        }
+        let id = gacha::allocate(t, counts, true)?;
+        rows_mut(t,"userPresentBox")?.push(json!({"presentId":id,"receiveUserId":owner,"objectId":COPY_CARD,"num":1,"giftType":1,"lv":1,"limitCount":0,"isAuto":false,"fromType":0,"fromId":0,"flag":0,"message":"[Offline] Quest reward","messageId":0,"messageRefType":0,"createdAt":at,"updatedAt":at}));
+        counts.insert(copy_key(q), 1);
+    }
+    Ok(())
+}
+
 pub fn prepare(
     master: &Value,
     tables: &Value,
@@ -170,6 +223,7 @@ pub fn prepare(
     gifts: &[Value],
     at: i64,
     boosted: bool,
+    quest: i64,
 ) -> Result<Proposal> {
     let scope = n(&tables["userGame"][0], "userId")?;
     owner(tables, scope)?;
@@ -250,6 +304,12 @@ pub fn prepare(
                 gift["num"] == 1 && gift["lv"] == 1 && gift["limitCount"] == 0,
                 "single source permanent servant body required"
             );
+            if COPY_QUESTS.contains(&quest) && kind == 1 && id == COPY_CARD && gift["id"] == 50850 {
+                if counts.insert(copy_key(quest), 1).is_none() {
+                    remaining.push(gift.clone());
+                }
+                continue;
+            }
             let key = format!("interlude:first-body:{id}");
             let before = counts.get(&key).copied().unwrap_or(0);
             ensure!([0, 1].contains(&before), "first-body ledger differs");
@@ -348,6 +408,7 @@ pub fn verify(path: &std::path::Path) -> Result<Value> {
             rows(&case, "gifts")?,
             n(&case, "at")?,
             case["boosted"] == true,
+            0,
         );
         if case["rejected"] == true {
             ensure!(result.is_err(), "expected interlude gift rejection {cases}");
@@ -374,4 +435,37 @@ pub fn verify(path: &std::path::Path) -> Result<Value> {
     Ok(
         json!({"passed":true,"cases":cases,"rejected":rejected,"full_story_delivery_verified":false}),
     )
+}
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    #[test]
+    fn separate_quests_can_share_one_gift_definition() -> Result<()> {
+        let gift = json!({"id":50850,"type":1,"objectId":COPY_CARD,"lv":1,"limitCount":0,"num":1});
+        let m = json!({"mstSvt":[{"id":COPY_CARD,"type":1}],"mstGift":[gift.clone()]});
+        let t = json!({"userGame":[{"userId":1}],"tblUserGame":[{"userId":1}],"userSvt":[{"svtId":COPY_CARD}]});
+        let mut c = BTreeMap::new();
+        for q in COPY_QUESTS {
+            for expected in [1, 0] {
+                let (_, next, gifts, _) =
+                    prepare(&m, &t, &c, std::slice::from_ref(&gift), 10, false, q)?;
+                assert_eq!(gifts.len(), expected);
+                c = next;
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn legacy_recovery_respects_capacity_and_never_reissues_claimed_copies() -> Result<()> {
+        let m = json!({"mstConstant":[{"name":"MAX_PRESENT_BOX_NUM","value":2}]});
+        let mut t = json!({"userGame":[{"userId":1}],"userShop":[{"userId":1,"shopId":6000438,"num":1}],"userPresentBox":[],"userQuest":COPY_QUESTS.map(|q|json!({"userId":1,"questId":q,"clearNum":1})).collect::<Vec<_>>()});
+        let mut c = BTreeMap::new();
+        for expected in [0, 2, 2, 0] {
+            recover_copies(&m, &mut t, &mut c, 10)?;
+            assert_eq!(rows(&t, "userPresentBox")?.len(), expected);
+            t["userPresentBox"] = json!([]);
+            c.insert("interlude:first-body:702800".into(), 1);
+        }
+        Ok(())
+    }
 }

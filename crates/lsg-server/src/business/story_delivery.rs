@@ -242,7 +242,8 @@ pub(super) fn issue_staged(
     }
     let mut interlude_detail = None;
     if interlude {
-        let (a, c, g, d) = interlude_gifts::prepare(master, &after, &counts, &gifts, at, boosted)?;
+        let (a, c, g, d) =
+            interlude_gifts::prepare(master, &after, &counts, &gifts, at, boosted, q)?;
         after = a;
         counts = c;
         gifts = g;
