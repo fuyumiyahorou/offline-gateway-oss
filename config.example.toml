@@ -53,8 +53,8 @@ cache = "state/cache"                     # Derived projection cache
 [business]
 # story_mounts = ["dlc/demo-branching-story"]
 # For a native pack, replace the example above and use the matching pair below.
-# story_mounts = ["dlc/fsn/fsn-complete-trilogy"]
-# story_assets = "dlc/fsn/native"
+# story_mounts = ["dlc/example/story"]
+# story_assets = "dlc/example/native"
 # story_accounts = { local = "<sha256 of a random bearer token>" }
 enabled = true                            # Enable signed account routes
 economy = "canonical"                     # canonical or offline_boosted

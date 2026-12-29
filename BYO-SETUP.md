@@ -106,20 +106,20 @@ Optional peer synchronization uses `network.wireless_host`, the TLS port, a matc
 
 Windows packaging needs Git, PowerShell, Python 3.11 or newer, OpenSSL, the Rust documentation component and the cached archives for the full lockfile. Run `./scripts/package_clean_release.ps1 -Python python` from a clean commit. To include both optional exchange sweeps, set GATE_AUDIT_DB to the absolute path of your compiled runtime_master.sqlite before packaging. The tests open it read-only. The script runs all gates and an isolated HTTP and TLS smoke test before publishing under `dist`. It inventories the locked graph, distinguishes active Cargo artifacts from inactive packages, checks archive digests, and records the source commit, toolchain, gate results and file hashes in `RELEASE-MANIFEST.json`. The archive excludes runtime profiles, logs and test data.
 
-## Optional native story DLC on Windows (FSN example)
+## Optional native story DLC on Windows
 
 Stop the client and gateway. Back up `config.toml` and the entire `state` directory. Keep your configuration, `private`, `input`, `state` and `dlc` across binary upgrades. Releases do not include story or game assets.
 
 If you see `unknown field persistent_flags`, build the gateway from source with persistent flag support. The v0.2.7 binaries lack this feature. Leave the pack intact.
 
-Place your own pack beside the configuration under `dlc/fsn/fsn-complete-trilogy/` (containing `dlc.json` and `story.json`) and its matching overlay under `dlc/fsn/native/` (containing `overlay.json` and all bundles). Set these keys once in the existing `[business]` section before any `[[business.slots]]`. Native play uses the enabled gateway and matching `runtime_pack`. Web player `story_accounts` are optional here.
+Place your own pack beside the configuration under `dlc/example/story/` (containing `dlc.json` and `story.json`) and its matching overlay under `dlc/example/native/` (containing `overlay.json` and all bundles). Set these keys once in the existing `[business]` section before any `[[business.slots]]`. Native play uses the enabled gateway and matching `runtime_pack`. Web player `story_accounts` are optional here.
 
 ```toml
-story_mounts = ["dlc/fsn/fsn-complete-trilogy"]
-story_assets = "dlc/fsn/native"
+story_mounts = ["dlc/example/story"]
+story_assets = "dlc/example/native"
 ```
 
-Run `.\lsg-server.exe .\config.toml --check-byo` for mappings, then `.\lsg-server.exe .\config.toml --check` for the full mount. Start the gateway and check `/story-dlc/catalog` on its local HTTP game port for `fsn-complete-trilogy`.
+Run `.\lsg-server.exe .\config.toml --check-byo` for mappings, then `.\lsg-server.exe .\config.toml --check` for the full mount. Start the gateway and check `/story-dlc/catalog` on its local HTTP game port for the mounted pack ID.
 
 If you see `rebuild stale native overlay`, obtain or rebuild the overlay for the exact base index and all enabled native packs. Recheck after changing language, rules or assets. Never edit digests or overwrite base assets. To detach, exit the story, stop the service and restore the previous settings. Keep the state directory including `story-dlc/progress.sqlite`. Desktop mounts do not propagate to standalone Android companions.
 
