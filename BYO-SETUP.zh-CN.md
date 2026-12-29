@@ -294,6 +294,22 @@ cold = "state/audit/slot-1.sqlite"
 
 需要自行编译、制作数据包或使用其他高级选项时，请看 [英文完整指南](BYO-SETUP.md)。
 
+## 可选功能　给电脑端挂载原生剧情 DLC（以 FSN 为例）
+
+公开程序包不含剧情或游戏资源。先退出客户端、停止网关，再备份 `config.toml` 和整个 `state`。若出现 `unknown field persistent_flags`，请使用支持通关标记的新版源码构建网关。v0.2.7 预编译版不支持此字段，请保留剧情包原文。升级程序时保留原有的配置、`input`、`private`、`state` 和 `dlc`，不要用示例配置覆盖现有文件。
+
+1. 将自备的完整剧情包放在 `config.toml` 旁的 `dlc/fsn/fsn-complete-trilogy/`，打开这一层就应看到 `dlc.json` 和 `story.json`。将配套原生覆盖层放在 `dlc/fsn/native/`，这一层应有 `overlay.json` 和全部资源包。
+2. 在现有的 `[business]` 内、首个 `[[business.slots]]` 之前加入以下两行。如果已有这两个键，请修改原行。原生模式需启用业务服务并配置匹配的 `runtime_pack`，无需另填网页播放器的 `story_accounts`。
+
+```toml
+story_mounts = ["dlc/fsn/fsn-complete-trilogy"]
+story_assets = "dlc/fsn/native"
+```
+
+3. 在网关目录打开 PowerShell，依次执行 `.\lsg-server.exe .\config.toml --check-byo` 和 `.\lsg-server.exe .\config.toml --check`。第一项检查 BYO 映射，第二项加载资源和剧情。两项通过后启动网关，在浏览器访问 `http://127.0.0.1:游戏端口/story-dlc/catalog`（把游戏端口换成 `network.game_port` 的数字），确认列出 `fsn-complete-trilogy`。
+4. 若提示 `rebuild stale native overlay`，请按当前资源索引和全部启用的原生包重新生成或取得配套覆盖层。切换语言、规则或更新资源后都要复查。不要手改摘要，也不要覆盖基础资源。
+5. 卸载前退出剧情并停服，撤回上述配置，保留 `state`（含默认路径 `state/story-dlc/progress.sqlite`）。电脑挂载不会自动更新手机独立伴侣。
+
 ## 主线重玩只显示重置按钮，或横幅空白
 
 1. 停止服务，备份存档和资源。更新网关后重新登录并返回首页。已通关、尚未开始重玩的章节会自动开启第一轮。已有进度会保留，无需点击重置。

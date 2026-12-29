@@ -250,7 +250,12 @@ per (account, pack) holds the story digest, revision, run, slots and ending
 collection. SQLite immediate transactions serialize changes. Every entry
 into a choice scene saves auto-&lt;scene&gt; before effects. A run contains
 the current scene, remaining encounter HP, flags and completed quest IDs.
-Load replaces exactly that run and increments revision. Slots and endings
+Load restores the saved run and increments the revision. A story can declare
+an optional top-level `persistent_flags` array of unique names (1 to 64 ASCII
+letters, digits, underscores or hyphens). For each listed flag, the current
+value overrides the checkpoint value on load, including native rewind.
+Absent current values leave checkpoint values unchanged. Without the list,
+all flags revert to the checkpoint. Slots and endings
 survive. Named slots use 1 to 64 ASCII letters, digits, underscores or
 hyphens and cannot start with auto-. An incompatible story digest blocks
 reuse of that row. Keep the old pack for recovery or assign a new pack_id

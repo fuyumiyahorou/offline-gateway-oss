@@ -355,7 +355,13 @@ impl Progress {
                 return Ok(());
             }
             Action::Load { slot } => {
-                self.run = self.slots.get(&slot).context("unknown slot")?.clone();
+                let mut restored = self.slots.get(&slot).context("unknown slot")?.clone();
+                for name in &story.persistent_flags {
+                    if let Some(value) = self.run.flags.get(name) {
+                        restored.flags.insert(name.clone(), value.clone());
+                    }
+                }
+                self.run = restored;
                 return Ok(());
             }
             Action::Strike => {
@@ -472,6 +478,66 @@ async fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_flag_survives_checkpoint_load() -> Result<()> {
+        let story: Story = serde_json::from_value(json!({
+            "pack_id":"replay","version":"1","title":"Replay","war_id":1800000000,
+            "persistent_flags":["route_clear"],
+            "scenes":[
+                {"id":"fork","spot_id":1800000010,"quest_id":1800000011,"script_id":1800000012,
+                 "dialogue":["Fork"],"choices":[
+                    {"label":"Clear","goto_scene":"clear","set_flags":{"temporary":1}},
+                    {"label":"Replay","goto_scene":"gate"}]},
+                {"id":"clear","spot_id":1800000020,"quest_id":1800000021,"script_id":1800000022,
+                 "dialogue":["Clear"],"set_flags":{"route_clear":1},"ending_id":"true"},
+                {"id":"gate","spot_id":1800000030,"quest_id":1800000031,"script_id":1800000032,
+                 "dialogue":["Gate"],"goto_scene":"ordinary",
+                 "branches":[{"require_flags":{"route_clear":1},"goto_scene":"postclear"}]},
+                {"id":"ordinary","spot_id":1800000040,"quest_id":1800000041,"script_id":1800000042,
+                 "dialogue":["Ordinary"],"ending_id":"ordinary"},
+                {"id":"postclear","spot_id":1800000050,"quest_id":1800000051,"script_id":1800000052,
+                 "dialogue":["Postclear"],"ending_id":"postclear"}
+            ]
+        }))?;
+        let mut progress = Progress::default();
+        progress.enter(&story.scenes[0])?;
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(0),
+                action: Action::Choose { index: 0 },
+            },
+        )?;
+        assert!(progress.endings.contains("true"));
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(1),
+                action: Action::Load {
+                    slot: "auto-fork".into(),
+                },
+            },
+        )?;
+        assert!(progress.run.flags.get("route_clear") == Some(&Flag::Int(1)));
+        assert!(!progress.run.flags.contains_key("temporary"));
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(2),
+                action: Action::Choose { index: 1 },
+            },
+        )?;
+        progress.apply(
+            &story,
+            Request {
+                revision: Some(3),
+                action: Action::Advance,
+            },
+        )?;
+        assert_eq!(progress.run.scene, "postclear");
+        Ok(())
+    }
 
     #[test]
     fn conditional_exit_and_checkpoint_restore_flags() -> Result<()> {

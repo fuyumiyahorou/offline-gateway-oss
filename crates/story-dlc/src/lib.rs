@@ -32,6 +32,8 @@ struct Story {
     rewind_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native: Option<Native>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    persistent_flags: Vec<String>,
 
     scenes: Vec<Scene>,
 }
@@ -355,6 +357,13 @@ impl Story {
                 && key(&self.version.replace('.', "-"))
                 && !self.title.trim().is_empty(),
             "invalid story identity"
+        );
+        let mut names = std::collections::BTreeSet::new();
+        ensure!(
+            self.persistent_flags
+                .iter()
+                .all(|name| key(name) && names.insert(name)),
+            "invalid or duplicate persistent flag"
         );
         let first = self.scenes.first().context("empty story")?;
         ensure!(first.require_flags.is_empty(), "entry must be open");

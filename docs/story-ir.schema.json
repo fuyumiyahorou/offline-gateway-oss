@@ -15,6 +15,11 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_.-]{1,64}$"
     },
+    "persistent_flags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }
+    },
     "rewind_id": {
       "type": "integer",
       "minimum": 1800000000,
