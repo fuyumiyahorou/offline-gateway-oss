@@ -1466,3 +1466,60 @@ fn historical_exchange_runtime_sweep() -> Result<()> {
     assert!(!tested.is_empty());
     Ok(())
 }
+
+#[cfg(feature = "runtime-audit")]
+#[test]
+fn starter_skill_runtime_sweep() -> Result<()> {
+    let db = Arc::new(Mutex::new(Connection::open_with_flags(
+        std::env::var("GATE_AUDIT_DB")?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?));
+    let mut m = json!({});
+    for key in [
+        "mstSvt",
+        "mstSvtSkill",
+        "mstSvtSkillRelease",
+        "mstSkillLv",
+        "mstCombineSkill",
+    ] {
+        m[key] = read(&db, "table", &key)?;
+    }
+    let at = 1798400000;
+    for form in [0, 12, 13, 17, 18, 19, 20] {
+        let mut t = json!({"userGame":[{"userId":1,"qp":100000000}],
+            "userSvt":[{"userId":1,"id":1,"svtId":800100,"status":-127,"limitCount":4,"dispLimitCount":form,"lv":80,"skillLv1":1,"skillLv2":1,"skillLv3":1}],
+            "userSvtCollection":[{"userId":1,"svtId":800100,"skillLv1":1,"skillLv2":1,"skillLv3":1}]});
+        t["userQuest"] = Value::Array(
+            training::list(&m, "mstSvtSkill")
+                .filter(|r| r["svtId"] == 800100 && r["condQuestId"] != 0)
+                .map(|r| json!({"questId":r["condQuestId"],"questPhase":99,"clearNum":1}))
+                .collect(),
+        );
+        let items: BTreeSet<_> = training::list(&m, "mstCombineSkill")
+            .filter(|r| r["id"] == 800100)
+            .flat_map(|r| training::list(r, "itemIds"))
+            .filter_map(Value::as_i64)
+            .collect();
+        t["userItem"] = Value::Array(
+            items
+                .into_iter()
+                .map(|id| json!({"userId":1,"itemId":id,"num":999}))
+                .collect(),
+        );
+        for num in 1..=3 {
+            let skill =
+                support_projection::selected(&m, "mstSvtSkill", &t["userSvt"][0], &t, at, num)
+                    .context("starter slot")?;
+            let fields: Fields = serde_json::from_value(
+                json!({"baseUserSvtId":1,"num":num,"skillId":skill["skillId"]}),
+            )?;
+            for lv in 1..10 {
+                progression::skill(&m, &mut t, &fields, at)
+                    .with_context(|| format!("form {form} slot {num} level {lv}"))?;
+                assert_eq!(t["userSvtCollection"][0][format!("skillLv{num}")], lv + 1);
+            }
+            assert!(progression::skill(&m, &mut t, &fields, at).is_err());
+        }
+    }
+    Ok(())
+}

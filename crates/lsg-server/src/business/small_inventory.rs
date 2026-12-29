@@ -721,3 +721,74 @@ fn friend_result_references_only_delivered_instances() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn starter_active_skills_respect_form_unlocks_and_owned_status() -> Result<()> {
+    let mut m = json!({
+        "mstSvt":[{"id":800100,"type":2,"combineSkillId":7}],
+        "mstSvtSkill":[{"svtId":800100,"num":1,"skillId":11,"priority":1},
+            {"svtId":800100,"num":1,"skillId":12,"priority":2},
+            {"svtId":800100,"num":2,"skillId":22,"priority":1},
+            {"svtId":800100,"num":3,"skillId":33,"priority":1,"condLimitCount":2}],
+        "mstSvtSkillRelease":[{"svtId":800100,"num":1,"priority":2,"condType":70,"condTargetId":800100,"condNum":17}],
+        "mstSkillLv":[{"skillId":11,"lv":2},{"skillId":12,"lv":2},{"skillId":22,"lv":2},{"skillId":33,"lv":2}],
+        "mstCombineSkill":[{"id":7,"skillLv":1,"qp":5,"itemIds":[8],"itemNums":[2]}]
+    });
+    let seed = json!({"userGame":[{"userId":1,"qp":15}],"userItem":[{"userId":1,"itemId":8,"num":6}],
+        "userSvt":[{"id":42,"userId":1,"svtId":800100,"status":1,"limitCount":2,"skillLv1":1,"skillLv2":1,"skillLv3":1}],
+        "userSvtCollection":[{"userId":1,"svtId":800100,"skillLv1":1,"skillLv2":1,"skillLv3":1}]});
+    let req = |num: i64, skill: i64| fields(json!({"baseUserSvtId":42,"num":num,"skillId":skill}));
+    for status in [0, 1, 16, 17, -128, -127, -112, -111] {
+        let mut t = seed.clone();
+        t["userSvt"][0]["status"] = json!(status);
+        let first = if status < 0 {
+            t["userSvt"][0]["dispLimitCount"] = json!(17);
+            12
+        } else {
+            11
+        };
+        for (slot, id) in [(1, first), (2, 22), (3, 33)] {
+            progression::skill(&m, &mut t, &req(slot, id), AT)?;
+            for k in ["userSvt", "userSvtCollection"] {
+                assert_eq!(t[k][0][format!("skillLv{slot}")], 2);
+            }
+        }
+        assert_eq!(t["userGame"][0]["qp"], 0);
+        assert_eq!(t["userItem"][0]["num"], 0);
+    }
+    let mut t = seed.clone();
+    assert!(progression::skill(&m, &mut t, &req(1, 12), AT).is_err());
+    assert!(
+        progression::ascend(&m, &mut t, &req(1, 11), AT)
+            .unwrap_err()
+            .to_string()
+            .contains("progression target")
+    );
+    assert!(
+        progression::grail(&m, &mut t, &req(1, 11), AT)
+            .unwrap_err()
+            .to_string()
+            .contains("progression target")
+    );
+    t["userSvt"][0]["limitCount"] = json!(0);
+    assert!(progression::skill(&m, &mut t, &req(3, 33), AT).is_err());
+    for (key, value) in [("status", 2), ("userId", 2), ("skillLv1", 10)] {
+        let mut t = seed.clone();
+        t["userSvt"][0][key] = json!(value);
+        assert!(progression::skill(&m, &mut t, &req(1, 11), AT).is_err());
+        assert_eq!(t["userGame"][0]["qp"], 15);
+    }
+    for r in ["mstSvt", "mstSvtSkill"] {
+        for row in m[r].as_array_mut().unwrap() {
+            if r == "mstSvt" {
+                row["id"] = json!(123);
+            } else {
+                row["svtId"] = json!(123);
+            }
+        }
+    }
+    t["userSvt"][0]["svtId"] = json!(123);
+    t["userSvtCollection"][0]["svtId"] = json!(123);
+    assert!(progression::skill(&m, &mut t, &req(1, 11), AT).is_err());
+    Ok(())
+}

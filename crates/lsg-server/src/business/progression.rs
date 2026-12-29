@@ -6,18 +6,28 @@ pub const ROUTES: &[&str] = &[
     "/card/combineSkill",
     "/card/combineExceed",
 ];
-fn target(master: &Value, tables: &Value, fields: &Fields) -> Result<Value> {
+enum Growth {
+    ActiveSkill,
+    AscensionOrGrail,
+}
+fn target(master: &Value, tables: &Value, fields: &Fields, growth: Growth) -> Result<Value> {
     inventory::unique_inventory(tables)?;
     ensure!(!list(tables, "battle").any(|_| true), "active battle");
     let id = number(fields, "baseUserSvtId")?;
     let row = list(tables, "userSvt")
         .find(|r| r["id"] == id)
         .context("progression target")?;
+    let kind = n(def(master, &row["svtId"])?, "type")?;
+    let status = n(row, "status")?;
+    // The starter shares ordinary skill recipes, but ascension is story-driven.
+    // Imported cards can carry the same signed status values accepted in battle.
+    let starter = matches!(growth, Growth::ActiveSkill) && row["svtId"] == 800100 && kind == 2;
     ensure!(
         row["userId"] == tables["userGame"][0]["userId"]
-            && def(master, &row["svtId"])?["type"] == 1
-            && matches!(n(row, "status")?, 0 | 1 | 16 | 17),
-        "ordinary owned progression target required"
+            && (kind == 1 || starter)
+            && (matches!(status, 0 | 1 | 16 | 17)
+                || starter && matches!(status, -128 | -127 | -112 | -111)),
+        "owned progression target required"
     );
     Ok(row.clone())
 }
@@ -53,7 +63,7 @@ fn replace(tables: &mut Value, target: Value, at: i64) -> Result<()> {
     project_growth(tables, &target, at)
 }
 pub fn ascend(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
-    let mut target = target(master, tables, fields)?;
+    let mut target = target(master, tables, fields, Growth::AscensionOrGrail)?;
     let definition = def(master, &target["svtId"])?;
     let count = n(&target, "limitCount")?;
     ensure!(
@@ -150,7 +160,7 @@ pub fn ascend(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> R
     Ok(json!({"limitCountGiftIdDic":gifts,"getJoinSvts":[]}))
 }
 pub fn skill(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
-    let mut target = target(master, tables, fields)?;
+    let mut target = target(master, tables, fields, Growth::ActiveSkill)?;
     let definition = def(master, &target["svtId"])?;
     let slot = number(
         fields,
@@ -194,7 +204,7 @@ pub fn skill(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Re
     Ok(json!({}))
 }
 pub fn grail(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Result<Value> {
-    let mut target = target(master, tables, fields)?;
+    let mut target = target(master, tables, fields, Growth::AscensionOrGrail)?;
     let definition = def(master, &target["svtId"])?;
     let base = limit(master, &target)?;
     ensure!(
