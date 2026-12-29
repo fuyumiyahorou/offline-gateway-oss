@@ -1126,6 +1126,121 @@ fn issue(
     }
     Ok(gifted)
 }
+fn exchange_target(offer: &Value) -> Option<i64> {
+    let eligible = match n(offer, "shopType") {
+        7 => {
+            offer["payType"] == 9
+                && offer["itemIds"] == json!([17])
+                && offer["prices"] == json!([10])
+        }
+        12 => offer["payType"] == 13 && offer["prices"] == json!([0]),
+        _ => false,
+    };
+    if eligible
+        && offer["eventId"] == 0
+        && offer["purchaseType"] == 4
+        && offer["setNum"] == 1
+        && let [target] = offer["targetIds"].as_array()?.as_slice()
+    {
+        return target.as_i64().filter(|v| *v > 0);
+    }
+    None
+}
+
+fn pay_exchange(
+    master: &Value,
+    t: &mut Value,
+    counts: &mut BTreeMap<String, i64>,
+    base: i64,
+    sid: i64,
+    total: i64,
+    at: i64,
+) -> Result<()> {
+    let key = format!("workshop:coins:v1:{base}");
+    let paid = counts.get(&key).copied().unwrap_or(0);
+    ensure!(paid >= 0 && total >= paid, "exchange count differs");
+    if paid == total {
+        return Ok(());
+    }
+    let amount = list(master, "mstSvtCoin")
+        .find(|r| r["svtId"] == sid)
+        .map(|r| n(r, "summonNum"))
+        .filter(|v| *v > 0)
+        .context("exchange summon coin rate")?;
+    let owner = t["userGame"][0]["userId"].clone();
+    let rows = rows_mut(t, "userSvtCoin")?;
+    if !rows.iter().any(|r| r["svtId"] == sid) {
+        rows.push(json!({"userId":owner,"svtId":sid,"num":0,"createdAt":at,"updatedAt":at}));
+    }
+    let row = rows
+        .iter_mut()
+        .find(|r| r["svtId"] == sid)
+        .context("exchange coin row")?;
+    let current = n(row, "num");
+    ensure!(
+        row["userId"] == owner && (0..=99999).contains(&current),
+        "exchange coin balance"
+    );
+    // Defer whole grants until there is room; never block login on a full wallet.
+    let grants = (total - paid).min((99999 - current) / amount);
+    if grants > 0 {
+        row["num"] = json!(current + grants * amount);
+        row["updatedAt"] = json!(at);
+        counts.insert(key, paid + grants);
+    }
+    Ok(())
+}
+
+pub(super) fn restore_exchange_coins(
+    master: &Value,
+    t: &mut Value,
+    counts: &mut BTreeMap<String, i64>,
+    at: i64,
+) -> Result<()> {
+    let pending: BTreeMap<_, _> = list(t, "userShop")
+        .filter_map(|r| {
+            let base = n(r, "shopId");
+            let total = n(r, "num");
+            // Avoid loading the full shop catalogue for unrelated purchases.
+            (matches!(base,4_000_000..=4_999_999 | 80_335_001..=80_335_032)
+                && r["userId"] == t["userGame"][0]["userId"]
+                && total > 0
+                && n(r, "resetNum") == 0
+                && counts.get(&format!("workshop:stock:v1:lifetime:{base}:0")) == Some(&total)
+                && counts
+                    .get(&format!("workshop:coins:v1:{base}"))
+                    .copied()
+                    .unwrap_or(0)
+                    < total)
+                .then_some((base, total))
+        })
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut targets = BTreeMap::new();
+    for offer in list(master, "mstShop") {
+        let base = n(offer, "baseShopId");
+        if pending.contains_key(&base)
+            && let Some(sid) = exchange_target(offer)
+        {
+            targets
+                .entry(base)
+                .or_insert_with(BTreeSet::new)
+                .insert(sid);
+        }
+    }
+    for (base, ids) in targets {
+        if ids.len() == 1
+            && let Some(&sid) = ids.first()
+            && list(master, "mstSvtCoin").any(|r| r["svtId"] == sid && n(r, "summonNum") > 0)
+        {
+            pay_exchange(master, t, counts, base, sid, pending[&base], at)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn purchase(
     master: &Value,
     tables: &mut Value,
@@ -1241,6 +1356,12 @@ pub fn purchase(
     row["num"] = json!(used + quantity);
     row["resetNum"] = json!(reset);
     row["updatedAt"] = json!(at);
+    // Imported stock without a local receipt is not evidence of missing coins.
+    if used > 0 && exchange_target(&offer).is_some() && !counters.contains_key(&key) {
+        counters
+            .entry(format!("workshop:coins:v1:{base}"))
+            .or_insert(used);
+    }
     counters.insert(key, used + quantity);
     let mut gifted = false;
     match n(&offer, "purchaseType") {
@@ -1296,6 +1417,9 @@ pub fn purchase(
             credit(master, tables, ticket.context("selection ticket")?, 1, at)?
         }
         _ => gifted = issue(master, tables, counters, &offer, quantity, at)?,
+    }
+    if let Some(sid) = exchange_target(&offer) {
+        pay_exchange(master, tables, counters, base, sid, used + quantity, at)?;
     }
     if !gifted {
         let row = rows_mut(tables, "userShop")?
@@ -1687,8 +1811,27 @@ fn two_coupon_generations_preserve_storage_and_remaining_balance() -> Result<()>
 }
 
 #[test]
+fn exchange_receipts_are_scoped_and_resume_at_coin_capacity() -> Result<()> {
+    let offer = json!({"id":4000002,"baseShopId":4000001,"eventId":0,"shopType":7,"purchaseType":4,"payType":9,"itemIds":[17],"prices":[10],"setNum":1,"targetIds":[107]});
+    let m = json!({"mstShop":[offer.clone(),offer],"mstSvtCoin":[{"svtId":107,"summonNum":90}]});
+    let mut t = json!({"userGame":[{"userId":9}],"userShop":[{"userId":9,"shopId":4000001,"num":2}],"userSvtCoin":[{"userId":9,"svtId":107,"num":99900}]});
+    let mut c = BTreeMap::new();
+    restore_exchange_coins(&m, &mut t, &mut c, 1)?;
+    assert_eq!(t["userSvtCoin"][0]["num"], 99900);
+    c.insert("workshop:stock:v1:lifetime:4000001:0".into(), 2);
+    restore_exchange_coins(&m, &mut t, &mut c, 2)?;
+    assert_eq!(t["userSvtCoin"][0]["num"], 99990);
+    t["userSvtCoin"][0]["num"] = json!(0);
+    for _ in 0..2 {
+        restore_exchange_coins(&m, &mut t, &mut c, 3)?;
+    }
+    assert_eq!(t["userSvtCoin"][0]["num"], 90);
+    Ok(())
+}
+
+#[test]
 fn free_selector_requires_clear_and_shares_one_permanent_choice() -> Result<()> {
-    let mut m = json!({"mstConstant":[{"name":"MAX_PRESENT_BOX_NUM","value":10}],"mstShop":[],"mstShopGroup":[],"mstShopRelease":[]});
+    let mut m = json!({"mstConstant":[{"name":"MAX_PRESENT_BOX_NUM","value":10}],"mstShop":[],"mstShopGroup":[],"mstShopRelease":[],"mstSvtCoin":[{"svtId":107,"summonNum":90}]});
     for id in [7, 8] {
         rows_mut(&mut m,"mstShop")?.push(json!({"id":id,"baseShopId":id,"eventId":0,"shopType":12,"openedAt":1,"closedAt":900,"prices":[0],"itemIds":[0],"payType":13,"purchaseType":4,"limitNum":1,"setNum":1,"targetIds":[100+id],"defaultLimitCount":0,"defaultLv":1}));
         rows_mut(&mut m, "mstShopGroup")?.push(json!({"shopId":id,"groupId":91}));
@@ -1697,7 +1840,7 @@ fn free_selector_requires_clear_and_shares_one_permanent_choice() -> Result<()> 
                 .push(json!({"shopId":id,"condType":kind,"condNum":1,"condValues":[value]}));
         }
     }
-    let mut t = json!({"userGame":[{"userId":9,"stone":5}],"userQuest":[],"userShop":[],"battle":[],"userPresentBox":[]});
+    let mut t = json!({"userGame":[{"userId":9,"stone":5}],"userSvtCoin":[],"userQuest":[],"userShop":[],"battle":[],"userPresentBox":[]});
     let mut c = BTreeMap::new();
     let buy = serde_json::from_value(json!({"id":7,"num":1}))?;
     let other = serde_json::from_value(json!({"id":8,"num":1}))?;
@@ -1709,6 +1852,7 @@ fn free_selector_requires_clear_and_shares_one_permanent_choice() -> Result<()> 
     assert!(purchase(&missing, &mut t, &mut c, &buy, 10).is_err());
     purchase(&m, &mut t, &mut c, &buy, 10)?;
     assert_eq!(t["userGame"][0]["stone"], 5);
+    assert_eq!(t["userSvtCoin"][0]["num"], 90);
     assert_eq!(t["userPresentBox"][0]["objectId"], 107);
     assert!(purchase(&m, &mut t, &mut c, &buy, 10).is_err());
     assert!(purchase(&m, &mut t, &mut BTreeMap::new(), &other, 10).is_err());

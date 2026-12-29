@@ -353,10 +353,17 @@ fn receive_mode(
                         card
                     } else {
                         let mut card = account::card(master, scope.clone(), id, next_id, at)?;
-                        let limit = rows(master, "mstSvtLimit")?
-                            .iter()
-                            .find(|r| r["svtId"] == id && r["limitCount"] == form)
-                            .context("gift form")?;
+                        // Compact battle views keep only base forms. Resolve an
+                        // awarded card's exact stage without replacing party data.
+                        let matches = |r: &&Value| r["svtId"] == id && r["limitCount"] == form;
+                        let extra;
+                        let limit =
+                            if let Some(row) = rows(master, "mstSvtLimit")?.iter().find(matches) {
+                                row
+                            } else {
+                                extra = pack::group(master, "mstSvtLimit", id)?;
+                                extra.iter().find(matches).context("gift form")?
+                            };
                         ensure!(
                             lv <= limit["lvMax"].as_i64().context("level max")?,
                             "gift level exceeds maximum"

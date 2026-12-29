@@ -322,8 +322,9 @@ impl Engine {
             tables["userGame"][0] =
                 quest_ap::apply(&tables["userGame"][0], at, 300, &payable, "victory")?.0;
             let awards = battle_progression::apply(master, tables, &battle, &gains, at)?;
-            if boosted {
-                for award in awards {
+            // The rank-ten card and coin bundle also belongs to standard accounts.
+            {
+                for award in awards.into_iter().filter(|r| boosted || r["rank"] == 10) {
                     let mut gift = award["gift"].clone();
                     let rank = n(&award, "rank")?;
                     if gift["type"] == 2 && gift["objectId"] == 2 {

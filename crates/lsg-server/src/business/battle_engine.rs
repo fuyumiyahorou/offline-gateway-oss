@@ -3121,8 +3121,9 @@ impl Engine {
         }
         trace.mark("progression");
         let mut display = Vec::new();
-        if boosted {
-            for award in awards {
+        // The rank-ten card and coin bundle also belongs to standard accounts.
+        {
+            for award in awards.into_iter().filter(|r| boosted || r["rank"] == 10) {
                 let mut gift = award["gift"].clone();
                 let rank = award["rank"].as_i64().context("bond award rank")?;
                 if gift["type"] == 2 && gift["objectId"] == 2 {

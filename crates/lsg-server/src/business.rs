@@ -1051,6 +1051,7 @@ impl Gateway {
         let mut counters = slot.counters.clone();
         if matches!(path, "/login/top" | "/home/top") {
             collection::repair(&mut next)?;
+            workshop::restore_exchange_coins(&self.master, &mut next, &mut counters, at)?;
             interlude_gifts::recover_copies(&self.master, &mut next, &mut counters, at)?;
             full_routes::restore_special_privilege(&self.master, &mut next, at)?;
         }
