@@ -198,6 +198,8 @@ def source():
                 and (path in {"android/AndroidManifest.xml", "android/Main.java", "android/Host.java",
                               "android/AssetSync.java", "android/Sync-Assets.cmd",
                               "scripts/hca/Encoder.csproj", "scripts/hca/Program.cs",
+                              "crates/lsg-server/src/business/battle_runtime/phases.rules",
+                              "crates/lsg-server/src/business/battle_runtime/profiles.rules",
                               "examples/signal/routes.ks", "examples/signal/start.ks"}
                      or Path(path).suffix in {"", ".toml", ".rs", ".md", ".lock",
                                           ".html", ".css", ".json", ".py", ".ps1"}),
