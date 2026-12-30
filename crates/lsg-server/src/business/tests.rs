@@ -633,7 +633,7 @@ fn command_spell_uses_frozen_setup_and_same_wal_transaction() -> Result<()> {
         gateway
             .execute(
                 "/battle/commandSpell",
-                &signed("wrong-count", "1", "2", bid)?
+                &signed("wrong-count", "1", "3", bid)?
             )
             .is_err()
     );
@@ -648,9 +648,19 @@ fn command_spell_uses_frozen_setup_and_same_wal_transaction() -> Result<()> {
     assert_eq!(revision(&gateway.slots[0].hot)?, rev);
     assert_eq!(gateway.slots[0].tables, after);
     drop(gateway);
-    let restarted = Gateway::load(&config)?;
+    let mut restarted = Gateway::load(&config)?;
     assert_eq!(restarted.slots[0].tables, after);
     assert_eq!(revision(&restarted.slots[0].hot)?, rev);
+    assert!(
+        restarted
+            .execute("/battle/commandSpell", &signed("stale", "1", "1", bid)?)
+            .is_err()
+    );
+    let next = signed("second", "9", "2", bid)?;
+    restarted.execute("/battle/commandSpell", &next)?;
+    restarted.execute("/battle/commandSpell", &next)?;
+    assert_eq!(revision(&restarted.slots[0].hot)?, rev + 1);
+    assert_eq!(restarted.slots[0].tables["battle"], after["battle"]);
     Ok(())
 }
 
