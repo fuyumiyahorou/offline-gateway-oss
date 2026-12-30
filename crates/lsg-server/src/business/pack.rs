@@ -1523,3 +1523,69 @@ fn starter_skill_runtime_sweep() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "runtime-audit")]
+#[test]
+fn scripted_main_result_without_compiled_policy() -> Result<()> {
+    let db = Arc::new(Mutex::new(Connection::open_with_flags(
+        std::env::var("GATE_AUDIT_DB")?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?));
+    let mut master = json!({});
+    for table in ["mstAi", "mstAiAct", "mstAiField"] {
+        master[table] = read(&db, "table", &table)?;
+    }
+    let key = ("pre-russia", 1000607, 4, 0);
+    let mut model: battle_extended::Model = read(&db, "battle_extended_models", &key)?;
+    let mut entry: Value = read(&db, "battle_catalog_entries", &key)?;
+    let battle = json!({"questId":key.1,"questPhase":key.2,"battleInfo":{"enemyDeck":entry["definition"]["decks"]}});
+    let report = json!({"battleResult":1,"winResult":2,"elapsedTurn":3,"reachedWave":1});
+    assert!(model.result_policy().is_none());
+    model.validate_result(&master, &entry, &battle, &report)?;
+    for (key, value) in [
+        ("winResult", 3),
+        ("elapsedTurn", 0),
+        ("reachedWave", 2),
+        ("battleResult", 2),
+    ] {
+        let mut bad = report.clone();
+        bad[key] = json!(value);
+        assert!(
+            model
+                .validate_result(&master, &entry, &battle, &bad)
+                .is_err()
+        );
+    }
+    let mut wrong = entry.clone();
+    wrong["definition"]["enemies"][0]["aiId"] = json!(0);
+    assert!(
+        model
+            .validate_result(&master, &wrong, &battle, &report)
+            .is_err()
+    );
+    entry["enemy_select"] = json!(1);
+    assert!(
+        model
+            .validate_result(&master, &entry, &battle, &report)
+            .is_err()
+    );
+    entry["enemy_select"] = json!(0);
+    model.source["result_policy"] = json!({});
+    assert!(
+        model
+            .validate_result(&master, &entry, &battle, &report)
+            .is_err()
+    );
+    model
+        .source
+        .as_object_mut()
+        .unwrap()
+        .remove("result_policy");
+    master["mstAiAct"] = json!([]);
+    assert!(
+        model
+            .validate_result(&master, &entry, &battle, &report)
+            .is_err()
+    );
+    Ok(())
+}

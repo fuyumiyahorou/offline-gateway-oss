@@ -250,7 +250,13 @@ impl Model {
     pub(super) fn result_policy(&self) -> Option<&Value> {
         self.source.get("result_policy")
     }
-    pub(super) fn validate_result(&self, battle: &Value, report: &Value) -> Result<()> {
+    pub(super) fn validate_result(
+        &self,
+        master: &Value,
+        entry: &Value,
+        battle: &Value,
+        report: &Value,
+    ) -> Result<()> {
         let waves = rows(&battle["battleInfo"], "enemyDeck")?.len() as i64;
         let reached = n(report, "reachedWave")?;
         let turns = n(report, "elapsedTurn")?;
@@ -263,9 +269,24 @@ impl Model {
             ensure!(reached == waves, "ordinary victory reaches every wave");
             return Ok(());
         }
-        let policy = self
-            .result_policy()
-            .context("special result requires its compiled contract")?;
+        let Some(policy) = self.result_policy() else {
+            // Older main packs have no explicit result policy. Only accept a
+            // client-reported scripted victory backed by this wave's AI graph.
+            // Never reinterpret a defeat or override a supplied policy.
+            ensure!(
+                reason == 2
+                    && self.group()? == "pre-russia"
+                    && entry["kind"] == "pre-russia"
+                    && self.key()? == (n(battle, "questId")?, n(battle, "questPhase")?)
+                    && entry["key"] == self.source["key"]
+                    && n(entry, "enemy_select")? == n(&self.source, "enemy_select")?
+                    && self.core.is_extended()
+                    && rows(&entry["definition"], "decks")?.len() as i64 == waves,
+                "special result requires a matching main encounter"
+            );
+            self.core.validate_narrative(entry)?;
+            return battle_engine::scripted_win(master, entry, report, reached as u64);
+        };
         ensure!(
             policy["sha256"] == digest(&lsg_crypto_codec::json_encode_without(policy, "sha256")?)
                 && policy["wave_count"] == waves,

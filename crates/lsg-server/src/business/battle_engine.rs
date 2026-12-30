@@ -2939,19 +2939,12 @@ impl Engine {
         let extended = self
             .runtime
             .extended(q, p, receipt["enemy_select"].as_i64().unwrap_or(0));
+        let entry = self.runtime.encounter(domain, q, p, variant)?;
         if let Some(model) = extended {
-            model.validate_result(&battle, report)?;
+            model.validate_result(master, entry, &battle, report)?;
+        } else {
+            validate_win(master, entry, &battle, report)?;
         }
-        let entry = self.runtime.encounter(
-            domain,
-            q,
-            p,
-            receipt
-                .get("enemy_select")
-                .and_then(Value::as_i64)
-                .unwrap_or(0),
-        )?;
-        validate_win(master, entry, &battle, report, extended.is_some())?;
         ensure!(
             domain != "servant" || original.is_some(),
             "servant settlement requires a staged transaction"
@@ -4131,20 +4124,11 @@ fn campaign_item_alias_never_stacks() -> Result<()> {
     Ok(())
 }
 
-fn validate_win(
-    master: &Value,
-    entry: &Value,
-    battle: &Value,
-    report: &Value,
-    extended: bool,
-) -> Result<()> {
+fn validate_win(master: &Value, entry: &Value, battle: &Value, report: &Value) -> Result<()> {
     ensure!(
         report["battleResult"] == 1 && report["elapsedTurn"].as_i64().is_some_and(|t| t > 0),
         "victory and positive turn required"
     );
-    if extended {
-        return Ok(());
-    } // Already checked against the compiled result contract.
     let wave = report["reachedWave"].as_u64().context("victory wave")?;
     let waves = rows(&battle["battleInfo"], "enemyDeck")?.len() as u64;
     ensure!((1..=waves).contains(&wave), "victory wave bounds");
@@ -4153,6 +4137,10 @@ fn validate_win(
         return Ok(());
     }
     ensure!(report["winResult"] == 2, "unsupported scripted result");
+    scripted_win(master, entry, report, wave)
+}
+
+pub(super) fn scripted_win(master: &Value, entry: &Value, report: &Value, wave: u64) -> Result<()> {
     let stage = rows(&entry["nice"], "stages")?
         .iter()
         .find(|s| s["wave"] == wave)
@@ -4229,14 +4217,14 @@ fn source_bound_scripted_victories() -> Result<()> {
         json!({"nice":{"stages":[{"wave":1,"fieldAis":[{"id":7}],"enemies":[{"svt":{"id":8}}]}]}});
     let battle = json!({"battleInfo":{"enemyDeck":[{}]}});
     let mut report = json!({"battleResult":1,"winResult":2,"elapsedTurn":2,"reachedWave":1});
-    let check = |m: &Value, r: &Value| validate_win(m, &entry, &battle, r, false);
+    let check = |m: &Value, r: &Value| validate_win(m, &entry, &battle, r);
     assert!(check(&json!({}), &report).is_err());
     check(&master, &report)?;
     let mut tagged = entry.clone();
     tagged["nice"]["stages"][0]["enemies"][0] = json!({"svt":{"id":17},"traits":[{"id":8}]});
-    validate_win(&master, &tagged, &battle, &report, false)?;
+    validate_win(&master, &tagged, &battle, &report)?;
     tagged["nice"]["stages"][0]["enemies"][0]["traits"] = json!([{"id":9}]);
-    assert!(validate_win(&master, &tagged, &battle, &report, false).is_err());
+    assert!(validate_win(&master, &tagged, &battle, &report).is_err());
     let mut turns = master.clone();
     turns["mstAiField"][0]["cond"] = json!(78);
     turns["mstAiField"][0]["vals"] = json!([3]);
