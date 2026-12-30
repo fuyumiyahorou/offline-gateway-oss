@@ -2985,6 +2985,11 @@ impl Engine {
                 receipt["extended_party"] == model.formation_pin(&battle, tables)?
                     && receipt["frozen"]["policy_json"] == {
                         let policy = model.core.bind(&battle)?;
+                        let policy = if q == 91800101 {
+                            policy.mission_attempt(tables)?
+                        } else {
+                            policy
+                        };
                         if receipt["parallel_replay_rewards"] == true {
                             policy.replay(master)?
                         } else {
@@ -3713,6 +3718,11 @@ impl Engine {
         }
         let (policy, draw, role_json) = if let Some(model) = main {
             let role = model.bind(&battle)?;
+            let role = if q == 91800101 {
+                role.mission_attempt(tables)?
+            } else {
+                role
+            };
             let role = if replay { role.replay(master)? } else { role };
             let draw = role.roll(seed)?;
             role.attach(&self.drops, &self.chest, &mut battle, &draw)?;
@@ -3735,6 +3745,12 @@ impl Engine {
             )?;
             (policy, draw, None)
         };
+        if variant != 0
+            && kind == "servant"
+            && extended.is_some_and(|m| m.source["mechanism"] == "offline-map-friendship-v1")
+        {
+            battle["enemySelect"] = json!(variant);
+        }
         if let Some(model) = extended.filter(|_| kind == "pre-russia") {
             let mechanism = &model.source["mechanism"];
             if mechanism != "offline-main-prologue-forced-support-v1" {
@@ -4250,5 +4266,144 @@ fn source_bound_scripted_victories() -> Result<()> {
         bad[k] = json!(v);
         assert!(check(&master, &bad).is_err());
     }
+    Ok(())
+}
+
+// The database is supplied externally. Enumerate from the master, never from
+// the rules under test. Stages, not class previews, distinguish combat.
+#[cfg(all(test, feature = "runtime-audit"))]
+#[test]
+fn permanent_phase_audit() -> Result<()> {
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        rusqlite::Connection::open_with_flags(
+            std::env::var("GATE_AUDIT_DB")?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?,
+    ));
+    let mut engine: Engine = pack::read(&db, "meta", &"battle")?;
+    let rt = &mut engine.runtime;
+    rt.storage(&pack::Storage::Read(&db))?;
+    let mut master = json!({});
+    for k in [
+        "mstQuest",
+        "mstQuestPhase",
+        "mstSpot",
+        "mstQuestGroup",
+        "mstQuestRelease",
+    ] {
+        master[k] = pack::read(&db, "table", &k)?;
+    }
+    let stages: Vec<Value> = pack::read(&db, "table", &"mstStage")?;
+    let mut counts = BTreeMap::new();
+    let mut selections = BTreeSet::new();
+    for s in stages {
+        if s["script"]["enemySelect"] == 1 {
+            selections.insert((
+                s["questId"].as_i64().unwrap(),
+                s["questPhase"].as_i64().unwrap(),
+            ));
+        }
+        *counts
+            .entry((
+                s["questId"].as_i64().unwrap(),
+                s["questPhase"].as_i64().unwrap(),
+            ))
+            .or_insert(0usize) += 1;
+    }
+    let spots: BTreeMap<_, _> = rows(&master, "mstSpot")?
+        .iter()
+        .map(|s| (s["id"].as_i64().unwrap(), s["warId"].as_i64().unwrap()))
+        .collect();
+    let quests: BTreeSet<_> = rows(&master, "mstQuest")?
+        .iter()
+        .filter(|q| {
+            q["type"] == 3
+                || matches!(q["id"].as_i64(), Some(91800101 | 91800102))
+                || matches!(
+                    spots.get(&q["spotId"].as_i64().unwrap()),
+                    Some(1001 | 1003 | 1006)
+                )
+        })
+        .map(|q| q["id"].as_i64().unwrap())
+        .collect();
+    let mut errors = vec![];
+    let (mut checked, mut story) = (0, 0);
+    for phase in rows(&master, "mstQuestPhase")? {
+        let (q, p) = (
+            phase["questId"].as_i64().unwrap(),
+            phase["phase"].as_i64().unwrap(),
+        );
+        if !quests.contains(&q) {
+            continue;
+        }
+        let Some(&waves) = counts.get(&(q, p)) else {
+            story += 1;
+            ensure!(rt.extended(q, p, 0).is_none(), "unexpected battle {q}/{p}");
+            continue;
+        };
+        checked += 1;
+        let check = |variant| -> Result<()> {
+            let domain = if q == 91800102 {
+                "post-russia"
+            } else {
+                "servant"
+            };
+            let entry = rt.encounter(domain, q, p, variant)?;
+            ensure!(rt.encounter_kind(q, p, variant)? == domain, "domain");
+            let model = rt.extended(q, p, variant).context("model")?;
+            ensure!(
+                model.group()? == domain && model.key()? == (q, p),
+                "model binding"
+            );
+            rt.phase_resource_proof(domain, q, p, variant)?;
+            let party = json!({"battleInfo":{"raidInfo":null,"startRaidInfo":null,"superBossInfo":null,"shiftDeck":[],"callDeck":[],"userEquipId":0,"myDeck":{"svts":[{"id":1,"uniqueId":1,"userSvtId":1,"userSvtEquipIds":[],"isFollowerSvt":false}]},"userSvt":[{"id":1}]}});
+            let battle = model.populate(&master, entry, &party)?;
+            ensure!(
+                rows(&battle["battleInfo"], "enemyDeck")?.len() == waves,
+                "wave count"
+            );
+            let drops = model.core.bind(&battle)?;
+            drops.roll(17)?;
+            if q == 91800101 {
+                let again =
+                    drops.mission_attempt(&json!({"userQuest":[{"questId":q,"clearNum":1}]}))?;
+                ensure!(
+                    rows(&again.roll(17)?, "drops")?.is_empty(),
+                    "first-clear drops repeated"
+                );
+                let mut report =
+                    json!({"battleResult":1,"winResult":2,"elapsedTurn":1,"reachedWave":1});
+                model.validate_result(&master, entry, &battle, &report)?;
+                report["winResult"] = json!(3);
+                ensure!(
+                    model
+                        .validate_result(&master, entry, &battle, &report)
+                        .is_err(),
+                    "unexpected defeat clear"
+                );
+            }
+            model.validate_result(
+                &master,
+                entry,
+                &battle,
+                &json!({"battleResult":1,"winResult":1,"elapsedTurn":waves,"reachedWave":waves}),
+            )?;
+            Ok(())
+        };
+        for variant in 0..=i64::from(selections.contains(&(q, p))) {
+            if let Err(e) = check(variant) {
+                errors.push(format!("{q}/{p}/{variant}: {e:#}"));
+            }
+        }
+        if checked % 32 == 0 {
+            rt.storage(&pack::Storage::Evict)?;
+        }
+    }
+    eprintln!(
+        "permanent audit quests={} battles={checked} story={story} errors={}",
+        quests.len(),
+        errors.len()
+    );
+    ensure!(checked > 0 && errors.is_empty(), "{}", errors.join("\n"));
     Ok(())
 }

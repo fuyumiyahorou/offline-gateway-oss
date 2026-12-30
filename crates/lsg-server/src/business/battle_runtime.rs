@@ -2,6 +2,7 @@
 //! Python is used only by the offline exporter, never by a request handler.
 use super::*;
 mod first_interlude;
+mod map_interlude;
 use sha2::{Digest, Sha256};
 use std::{
     io::BufRead,
@@ -136,6 +137,8 @@ fn resources(pin: &ResourcePin, master: &str) -> Result<BTreeMap<String, Resourc
 #[derive(Serialize, Deserialize)]
 pub struct Runtime {
     #[serde(skip)]
+    maps: map_interlude::Maps,
+    #[serde(skip)]
     friendship: BTreeMap<i64, first_interlude::Phase>,
     catalog: battle_catalog::Catalog,
     templates: Value,
@@ -159,6 +162,9 @@ impl Runtime {
     }
     pub(super) fn storage(&mut self, io: &pack::Storage<'_>) -> Result<()> {
         self.catalog.storage(io)?;
+        if matches!(io, pack::Storage::Evict) {
+            self.maps.evict();
+        }
         self.phases.storage(io, "release_phase")?;
         if let Some(c) = &mut self.main_battles {
             c.storage(io)?;
@@ -172,6 +178,7 @@ impl Runtime {
         if let pack::Storage::Read(db) = io
             && self.catalog.encounter("servant", 91100102, 1, 0).is_ok()
         {
+            self.maps.register(db, &self.catalog)?;
             for p in 1..=2 {
                 if self.catalog.encounter("servant", 91100101, p, 0).is_err() {
                     match first_interlude::build(self, db, p) {
@@ -405,6 +412,7 @@ impl Runtime {
             .transpose()?;
         crate::byo::validate_models(teaching_battles.as_ref())?;
         Ok(Self {
+            maps: Default::default(),
             friendship: BTreeMap::new(),
             catalog,
             templates,
@@ -423,18 +431,27 @@ impl Runtime {
         self.phase_resources
             .keys()
             .map(|(kind, id, _, _)| (*id, kind.as_str()))
+            .chain(self.maps.quests().map(|q| (q, "servant")))
+            .chain((!self.friendship.is_empty()).then_some((91100101, "servant")))
             .collect()
     }
+    fn map_phase(&self, q: i64, p: i64, variant: i64) -> Option<&first_interlude::Phase> {
+        if q == 91100101 && variant == 0 {
+            self.friendship.get(&p)
+        } else {
+            self.maps.get(self, (q, p, variant))
+        }
+    }
     pub fn encounter(&self, kind: &str, quest: i64, phase: i64, variant: i64) -> Result<&Value> {
-        if (kind, quest, variant) == ("servant", 91100101, 0)
-            && let Some(f) = self.friendship.get(&phase)
+        if kind == "servant"
+            && let Some(f) = self.map_phase(quest, phase, variant)
         {
             return Ok(&f.entry);
         }
         self.catalog.encounter(kind, quest, phase, variant)
     }
     pub fn encounter_kind(&self, quest: i64, phase: i64, variant: i64) -> Result<&str> {
-        if quest == 91100101 && variant == 0 && self.friendship.contains_key(&phase) {
+        if self.map_phase(quest, phase, variant).is_some() {
             return Ok("servant");
         }
         let mut matches = self
@@ -460,9 +477,7 @@ impl Runtime {
         }
     }
     pub(super) fn extended(&self, q: i64, p: i64, variant: i64) -> Option<&battle_extended::Model> {
-        if (q, variant) == (91100101, 0)
-            && let Some(f) = self.friendship.get(&p)
-        {
+        if let Some(f) = self.map_phase(q, p, variant) {
             return Some(&f.model);
         }
         self.extended_battles.as_ref().and_then(|c| {
@@ -515,8 +530,8 @@ impl Runtime {
         phase: i64,
         variant: i64,
     ) -> Result<&Value> {
-        if (kind, quest, variant) == ("servant", 91100101, 0)
-            && let Some(f) = self.friendship.get(&phase)
+        if kind == "servant"
+            && let Some(f) = self.map_phase(quest, phase, variant)
         {
             return Ok(&f.proof);
         }

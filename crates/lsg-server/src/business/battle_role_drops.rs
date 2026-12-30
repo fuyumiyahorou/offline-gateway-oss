@@ -282,6 +282,28 @@ impl Policy {
     pub fn source(&self) -> &str {
         &self.source
     }
+    pub(super) fn mission_attempt(self, tables: &Value) -> Result<Self> {
+        if !rows(tables, "userQuest")?
+            .iter()
+            .any(|r| r["questId"] == 91800101 && r["clearNum"].as_i64().is_some_and(|n| n > 0))
+        {
+            return Ok(self);
+        }
+        let mut body: RawObject = serde_json::from_str(&self.source)?;
+        ensure!(body["quest_id"].get() == "91800101", "mission drop scope");
+        let mut pools: Vec<RawObject> = serde_json::from_str(body["pools"].get())?;
+        for pool in &mut pools {
+            pool.insert(
+                "outcomes".into(),
+                serde_json::value::to_raw_value(&json!([]))?,
+            );
+        }
+        body.insert("pools".into(), serde_json::value::to_raw_value(&pools)?);
+        body.remove("sha256");
+        let pin = digest(serde_json::to_string(&body)?.as_bytes());
+        body.insert("sha256".into(), serde_json::value::to_raw_value(&pin)?);
+        Self::read_frozen(&serde_json::to_string(&body)?)
+    }
     pub(super) fn replay(&self, master: &Value) -> Result<Self> {
         let mut body: RawObject = serde_json::from_str(&self.source)?;
         let mut pools: Vec<RawObject> = serde_json::from_str(body["pools"].get())?;
