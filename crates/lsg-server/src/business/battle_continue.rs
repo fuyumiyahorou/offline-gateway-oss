@@ -250,7 +250,22 @@ pub(super) fn plan(
     let id = number(fields, "battleId")?;
     let key = command_spells::revival_key(id);
     let prior = counters.get(&key).copied().unwrap_or(0);
-    let (_, war) = admit(master, tables, path, fields, prior)?;
+    // Native command spells number each control operation, including NP
+    // charges that do not revive the party. Stone revivals keep their own count.
+    let operations = counters.get(&operation_key(id)).copied().unwrap_or(prior);
+    ensure!(
+        prior >= 0 && operations >= prior,
+        "invalid battle control counters"
+    );
+    let ordinal = if path == "/battle/commandSpell" {
+        operations
+    } else {
+        prior
+    };
+    let (_, war) = admit(master, tables, path, fields, ordinal)?;
+    let next_operation = operations
+        .checked_add(1)
+        .context("continuation operation count exhausted")?;
     let revival = path != "/battle/commandSpell" || number(fields, "commandSpellId")? == 2;
     let debit = if path == "/battle/commandSpell" {
         let (game, debit) = spells
@@ -305,14 +320,8 @@ pub(super) fn plan(
         row["updatedAt"] = json!(at);
         json!({"kind":"spirit-stone","item_id":item_id,"consumed":1,"before":before,"after":before-1,"item_sha256":eligibility["source"]["item_sha256"],"eligibility":eligibility})
     };
-    let operations = counters
-        .get(&operation_key(id))
-        .copied()
-        .unwrap_or(prior)
-        .checked_add(1)
-        .context("continuation operation count exhausted")?;
     counters.insert(key, prior + i64::from(revival));
-    counters.insert(operation_key(id), operations);
+    counters.insert(operation_key(id), next_operation);
     Ok(
         json!({"version":"offline-local-battle-continuation-v1","battle_id":id,"prior_successful_count":prior,"successful_count":prior+i64::from(revival),"reported_native_count":number(fields,"continueNum")?,"debit":debit,"battle_unchanged":true,"victory_granted":false,"resurrection_effects_client_side":true}),
     )
@@ -471,4 +480,45 @@ fn spirit(
     Ok(
         json!({"version":"offline-native-spirit-stone-eligibility-v1","quest_id":q,"phase":p,"war_id":war,"source":matches[0],"period_override":false}),
     )
+}
+
+#[test]
+fn successive_np_charges_advance_operation_not_revival() -> Result<()> {
+    let master = json!({"mstQuest":[{"id":7,"spotId":8,"flag":0}],"mstSpot":[{"id":8,"warId":1}],
+        "mstQuestPhase":[{"questId":7,"phase":1}],
+        "mstConstant":[{"name":"MAX_COMMAND_SPELL","value":3},{"name":"ONE_COMMAND_SPELL","value":86400},{"name":"COMMAND_SPELL_RECOVER_AT","value":0}],
+        "mstCommandSpell":[{"id":1,"type":1,"consume":1,"funcId":[452]},{"id":9,"type":1,"consume":1,"funcId":[464]},{"id":2,"type":2,"consume":3,"funcId":[1]}]});
+    let spells = command_spells::Rules::load(&master)?;
+    let mut tables = json!({"userGame":[{"userId":1,"commandSpellUseAt":0,"commandSpellRecoverAt":0}],
+        "battle":[{"id":42,"userId":1,"questId":7,"questPhase":1,"battleInfo":{"enemyDeck":[{}]}}]});
+    let mut counts = BTreeMap::new();
+    let charge = |t: &mut Value, c: &mut BTreeMap<String, i64>, num: i64| {
+        let fields =
+            json!({"battleId":42,"commandSpellId":9,"continueNum":num,"usedTurnList":[num]});
+        plan(
+            &master,
+            t,
+            c,
+            Request {
+                path: "/battle/commandSpell",
+                fields: fields.as_object().unwrap(),
+                at: 100000,
+                boosted: true,
+                spells: Some(&spells),
+            },
+        )
+    };
+    for n in 1..=3 {
+        charge(&mut tables, &mut counts, n)?;
+        assert_eq!(counts[&operation_key(42)], n);
+        assert_eq!(counts[&command_spells::revival_key(42)], 0);
+        assert_eq!(spells.available(&tables["userGame"][0], 100000)?, 3 - n);
+        let snapshot = (tables.clone(), counts.clone());
+        for invalid in [n, n + 2] {
+            assert!(charge(&mut tables, &mut counts, invalid).is_err());
+        }
+        assert_eq!((&tables, &counts), (&snapshot.0, &snapshot.1));
+    }
+    assert!(charge(&mut tables, &mut counts, 4).is_err());
+    Ok(())
 }
