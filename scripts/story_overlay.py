@@ -131,7 +131,7 @@ def scripts(codec, base, additions):
 
 def build(codec, output, packs, banners, *, experimental_audio=False,
           hca_key_file=None, audio_codec="hca", acb_volume=1.0, bgm_gain_db=0.0,
-          voice_template_count=None):
+          voice_template_count=None, gate_master=None, gate_font=None, gate_labels=None):
     from story_sound import input_level
     input_level(1.0, bgm_gain_db)
     require(bgm_gain_db == 0 or audio_codec == "hca", "BGM attenuation requires HCA")
@@ -204,6 +204,14 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                 sid = match.group(1)
                 require(sid not in additions, "duplicate script")
                 additions[sid] = local(name)
+    chapters = {}
+    if gate_master:
+        from kaleidoscope import compile_gate
+        chapters, scripts_by_id, art = compile_gate(codec, gate_master, gate_font, gate_labels)
+        require(not (tiles.keys() & art.keys() or additions.keys() & scripts_by_id.keys()),
+                "gate collision")
+        tiles.update(art)
+        additions.update(scripts_by_id)
     require(additions and tiles and banners.keys() <= pins.keys(), "check pack selection")
     require(not (sounds or voice_banks) or experimental_audio,
             "external audio is opt-in; use --experimental-audio for an isolated overlay")
@@ -243,6 +251,9 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
             result[path] = bundle(codec, path, data)
     manifest = dict(packs=pins, index=digest(index), additions=routes,
                     bundles={k: digest(data) for k, data in result.items()})
+    if chapters:
+        manifest["gate"] = chapters
+        manifest["gate_labels"] = gate_labels
     output.parent.mkdir(parents=True, exist_ok=True)
     require(not output.exists(), "use a fresh output directory")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -258,7 +269,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("packs", nargs="+", type=Path)
+    parser.add_argument("packs", nargs="*", type=Path)
     parser.add_argument("--banner", nargs=2, action="append", default=[], metavar=("PACK","PNG"))
     parser.add_argument("--experimental-audio", action="store_true",
                         help="allow external audio in an isolated overlay")
@@ -272,9 +283,16 @@ if __name__ == "__main__":
                         help="external HCA music attenuation in dB, -96 to 0 (default 0)")
     parser.add_argument("--voice-template-count", type=int,
                         help="pad scene voice banks to this provider template row count")
+    parser.add_argument("--gate-master", type=Path)
+    parser.add_argument("--gate-font", type=Path)
+    parser.add_argument("--gate-labels", type=Path)
     args = parser.parse_args()
+    if len({bool(args.gate_master), bool(args.gate_font), bool(args.gate_labels)}) != 1:
+        parser.error("provide gate master, font and labels")
     import story_resource_provider
     build(story_resource_provider, args.output, args.packs, dict(args.banner),
           experimental_audio=args.experimental_audio, hca_key_file=args.hca_key_file,
           audio_codec=args.audio_codec, acb_volume=args.acb_volume, bgm_gain_db=args.bgm_gain_db,
-          voice_template_count=args.voice_template_count)
+          voice_template_count=args.voice_template_count,
+          gate_master=args.gate_master, gate_font=args.gate_font,
+          gate_labels=json.loads(args.gate_labels.read_bytes()) if args.gate_labels else None)

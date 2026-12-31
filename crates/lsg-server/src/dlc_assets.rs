@@ -9,6 +9,10 @@ use std::{collections::BTreeMap, fs};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Overlay {
+    #[serde(default)]
+    gate_labels: Vec<String>,
+    #[serde(default)]
+    gate: crate::business::kaleidoscope::Chapters,
     packs: BTreeMap<String, String>,
     index: String,
     bundles: BTreeMap<String, String>,
@@ -17,15 +21,17 @@ struct Overlay {
 }
 pub(crate) struct Assets {
     pub pin: String,
+    pub gate_labels: Vec<String>,
+    pub gate: crate::business::kaleidoscope::Chapters,
     files: BTreeMap<String, Bytes>,
 }
 fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 impl Assets {
-    pub fn load(c: &Config, lib: &story_dlc::Library) -> Result<Option<Arc<Self>>> {
-        let packs = lib.native_packs();
-        if packs.is_empty() {
+    pub fn load(c: &Config, lib: Option<&story_dlc::Library>) -> Result<Option<Arc<Self>>> {
+        let packs = lib.map(|l| l.native_packs()).unwrap_or_default();
+        if packs.is_empty() && c.business.story_assets.is_none() {
             return Ok(None);
         }
         let root = c
@@ -41,6 +47,18 @@ impl Assets {
         };
         let raw = read("overlay.json")?;
         let overlay: Overlay = serde_json::from_slice(&raw)?;
+        if packs.is_empty() && overlay.gate.is_empty() {
+            return Ok(None);
+        }
+        ensure!(
+            overlay.gate.is_empty()
+                || (overlay.gate_labels.len() == 24
+                    && overlay
+                        .gate_labels
+                        .iter()
+                        .all(|s| (1..=24).contains(&s.chars().count()))),
+            "invalid gate labels"
+        );
         let base = fs::read(&c.assets.index)?;
         ensure!(
             overlay.packs == packs && overlay.index == hash(&base),
@@ -115,7 +133,11 @@ impl Assets {
             files.insert(alias, bytes.clone());
             files.insert(filename, bytes);
         }
-        let expected = lib.native_media()?;
+        let expected = if packs.is_empty() {
+            Default::default()
+        } else {
+            lib.context("missing library")?.native_media()?
+        };
         ensure!(
             expected.iter().eq(overlay.additions.keys()),
             "native media set mismatch"
@@ -174,6 +196,8 @@ impl Assets {
         files.insert("AssetStorage.txt".into(), encoded.into());
         Ok(Some(Arc::new(Self {
             pin: hash(&raw),
+            gate: overlay.gate,
+            gate_labels: overlay.gate_labels,
             files,
         })))
     }

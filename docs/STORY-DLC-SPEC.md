@@ -587,3 +587,42 @@ start. Include at least 0.5 s of silence at the end. Inspect 80 windows
 of 0.05 s for channel rejection of at least 35 dB, residual SNR of at
 least 25 dB, dropouts and transients. The tone balance limit is 0.5 dB.
 The checker also rejects excessive plateaus even after monitoring gain.
+
+## Kaleidoscope Gate
+
+Generate the private reader overlay on the build host. Use the same runtime
+master, language, script inventory, and base index as the gateway. Install
+Pillow and msgpack alongside the operator's existing resource provider.
+
+```sh
+python scripts/story_overlay.py private/reader --gate-master runtime_master.sqlite --gate-font local.ttf --gate-labels titles.json
+python scripts/story_overlay.py private/reader-plus private/dlc/demo-native --gate-master runtime_master.sqlite --gate-font local.ttf --gate-labels titles.json
+```
+
+Supply a UTF-8 JSON array of 24 localized strings in order. The first six
+are the gate, main replay, historical events, main reader, event reader and
+DLC menu. The next six are parts I, 1.5, II, Ordeal Call, Main Interlude and
+After Story. Finish with the twelve year labels from 2015 through 2026.
+The local font must cover these titles. The geometric art generator draws
+each tile from scratch at three times its output resolution.
+
+The provider adds two build-time methods. `script_names()` lists the local
+numeric AVG filenames including their .txt suffix. `read_scripts(ids)`
+yields (numeric string without suffix, decoded bytes) pairs for every
+requested ID. Inventory and payload must agree. Use the local provider's
+authorized language resources. Keep all source text, credentials, fonts,
+compiled overlays and runtime databases outside the public repository.
+
+Set `business.story_assets` to the generated directory. Leave
+`business.story_mounts` empty for a reader-only build. When changing mounts,
+rebuild from the same base with exactly the enabled native packs. Restart
+the gateway and refresh the client index. The overlay manifest pins the
+base index, files, localized labels, chapters and pack set. A chapter is
+listed only if it contains readable script sections.
+
+The reader reserves wars and maps 17500000 through 17509999, spots
+1740000000 through 1740009999, quests 1750000000 through 1750999999,
+and script bases 1800000 through 1899999. Reader IDs have no persisted
+meaning. Every section starts at phase one. The gateway only accepts
+authenticated scenario requests and returns no progression or reward
+updates. The existing replay and historical entries retain their IDs.

@@ -68,6 +68,7 @@ mod history;
 pub mod history_wave;
 pub mod interlude_gifts;
 mod inventory;
+pub(crate) mod kaleidoscope;
 pub mod legacy_battle_routes;
 pub mod main_release;
 mod master_view;
@@ -700,6 +701,12 @@ impl Gateway {
             )?;
             i
         };
+        if story_engine::ROUTES.contains(&path)
+            && let Some(p) = &self.pack
+            && kaleidoscope::owns(number(&fields, "questId")?, p.readers)
+        {
+            return kaleidoscope::read(path, &fields, &self.slots[index].tables, at);
+        }
         if story_engine::ROUTES.contains(&path)
             && let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref())
             && let Ok(q) = u32::try_from(number(&fields, "questId")?)
@@ -2313,7 +2320,7 @@ impl Gateway {
             .story_engine
             .as_ref()
             .and_then(story_engine::Engine::client_projection);
-        let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"prism-login-windows-v6","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
+        let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"kaleidoscope-v3","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
         std::fs::create_dir_all(&self.config.runtime.cache)?;
         let mut db = Connection::open(self.config.runtime.cache.join("versions.sqlite"))?;
         if let Some(data) = self.pack.as_ref().and_then(|p| p.history.as_ref()) {
@@ -2321,11 +2328,11 @@ impl Gateway {
         }
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref()) {
             identity["story_dlc"] = json!(lib.pin()?);
-            if let Some(assets) = self.story_assets() {
-                identity["story_assets"] = json!(assets.pin);
-                data_version += 1 + u64::from_str_radix(&assets.pin[..6], 16)?;
-                ensure!(data_version <= i32::MAX as u64, "asset version overflow");
-            }
+        }
+        if let Some(assets) = self.story_assets() {
+            identity["story_assets"] = json!(assets.pin);
+            data_version += 1 + u64::from_str_radix(&assets.pin[..6], 16)?;
+            ensure!(data_version <= i32::MAX as u64, "asset version overflow");
         }
         // A fresh companion may start with an empty version ledger while
         // Unity still holds the previous release's first dateVer.

@@ -143,7 +143,7 @@ impl Pack {
         self.identity = next.identity.clone();
         Ok(count)
     }
-    fn projected_table(&self, table: &str) -> Result<Value> {
+    pub(super) fn projected_table(&self, table: &str) -> Result<Value> {
         Ok(if let Some(file) = self.override_path(table) {
             rmp_serde::from_slice(&std::fs::read(file)?)?
         } else {
@@ -308,6 +308,15 @@ impl Pack {
                             }
                         }
                     }
+                }
+                kaleidoscope::migrate(table, rows, &overlay, self.readers > 0)?;
+                if table == "mstWar" && self.readers > 0 {
+                    let labels = &self.assets.as_ref().context("gate art")?.gate_labels;
+                    kaleidoscope::localize(
+                        rows.iter_mut()
+                            .chain(overlay.as_array_mut().context("war rows")?),
+                        labels,
+                    );
                 }
                 rows.extend(overlay.as_array().context("native rows")?.iter().cloned());
             }

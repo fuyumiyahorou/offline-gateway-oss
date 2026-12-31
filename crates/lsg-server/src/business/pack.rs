@@ -218,6 +218,7 @@ pub(super) struct Pack {
     pub(super) dlc: Option<Arc<story_dlc::Library>>,
     pub(crate) assets: Option<Arc<crate::dlc_assets::Assets>>,
     pub(super) native_rows: Value,
+    pub(super) readers: usize,
     pub(super) history: Option<Value>,
     layer: Option<Arc<projection::Layer>>,
     db: Shared,
@@ -541,6 +542,7 @@ impl Pack {
         {
             native_rows["mstStage"] = json!([]);
         }
+        let assets = crate::dlc_assets::Assets::load(config, dlc.as_deref())?;
         let slots = Gateway::load_slots(config)?;
         let active_slot = if config.assets.micro
             && !slots.is_empty()
@@ -550,7 +552,7 @@ impl Pack {
         } else {
             None
         };
-        Ok(Gateway {
+        let mut gateway = Gateway {
             config: config.clone(),
             slots,
             master_sha256: h.master,
@@ -570,11 +572,8 @@ impl Pack {
             master_wire: None,
             streaming: false,
             pack: Some(Self {
-                assets: dlc
-                    .as_ref()
-                    .map(|lib| crate::dlc_assets::Assets::load(config, lib))
-                    .transpose()?
-                    .flatten(),
+                assets,
+                readers: 0,
                 dlc,
                 native_rows,
                 history,
@@ -585,7 +584,23 @@ impl Pack {
                 quest: h.quest,
                 tables: h.tables,
             }),
-        })
+        };
+        let pack = gateway.pack.as_mut().context("pack")?;
+        if let Some(a) = &pack.assets
+            && !a.gate.is_empty()
+        {
+            let wars = pack.projected_table("mstWar")?;
+            let quests = pack.projected_table("mstQuest")?;
+            pack.readers = kaleidoscope::mount(&mut pack.native_rows, &a.gate, &wars, &quests)?;
+        } else if pack.dlc.is_some() || bundled {
+            kaleidoscope::mount(
+                &mut pack.native_rows,
+                &Default::default(),
+                &Value::Null,
+                &Value::Null,
+            )?;
+        }
+        Ok(gateway)
     }
 }
 impl Gateway {
