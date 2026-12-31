@@ -133,7 +133,7 @@ impl Library {
 }
 
 impl Library {
-    fn owner(&self, q: u32) -> Option<&Pack> {
+    pub(super) fn owner(&self, q: u32) -> Option<&Pack> {
         self.packs.values().find(|pack| {
             pack.story.rewind_id == Some(q) || pack.story.scenes.iter().any(|s| s.quest_id == q)
         })
@@ -145,6 +145,18 @@ impl Library {
         let pack = self.owner(q).context("unknown native quest")?;
         let story = &pack.story;
         ensure!((1..=128).contains(&key.len()), "invalid operation key");
+        if story.war_id == WAR {
+            return self.action(
+                user,
+                story
+                    .scenes
+                    .iter()
+                    .find(|s| s.quest_id == q)
+                    .context("unknown page")?,
+                key,
+                choices,
+            );
+        }
         transact(self, &user.to_string(), pack, |p| {
             let fingerprint = hash(&serde_json::to_vec(&(q, choices))?);
             let key = hash(key.as_bytes());
@@ -202,6 +214,14 @@ impl Library {
     pub fn quest_rows(&self, user: u64, at: i64) -> Result<Vec<Value>> {
         let mut rows = Vec::new();
         for pack in self.packs.values() {
+            if pack.story.war_id == WAR {
+                let active = self.pages(user)?;
+                for s in &pack.story.scenes {
+                    let n = i32::from(active.contains(&s.id));
+                    rows.push(json!({"userId":user,"questId":s.script_id,"questPhase":n,"clearNum":n,"challengeNum":n,"status":0,"isNew":false,"isEternalOpen":false,"expireAt":0,"createdAt":at,"updatedAt":at,"lastStartedAt":at}));
+                }
+                continue;
+            }
             let state = transact(self, &user.to_string(), pack, |_| Ok(()))?;
             for s in &pack.story.scenes {
                 let done = state["run"]["completed"]
@@ -242,6 +262,12 @@ impl Library {
     }
     pub fn active_battle(&self, user: u64, q: u32) -> Result<bool> {
         let pack = self.owner(q).context("unknown encounter")?;
+        if pack.story.war_id == WAR {
+            let pages = self.pages(user)?;
+            return Ok(pack.story.scenes.iter().any(|s| {
+                s.quest_id == q && s.battle_encounter.is_some() && pages.contains(&s.id)
+            }));
+        }
         let state = transact(self, &user.to_string(), pack, |_| Ok(()))?;
         Ok(pack.story.scenes.iter().any(|s| {
             s.quest_id == q && s.battle_encounter.is_some() && state["run"]["scene"] == s.id
@@ -283,8 +309,17 @@ impl Library {
         won: bool,
         validate: impl FnOnce(&Value) -> Result<()>,
     ) -> Result<u32> {
+        if self
+            .corridor_snapshot(user)?
+            .is_some_and(|s| s["battle"]["id"] == id)
+        {
+            return self.settle_corridor(user, id, won, validate);
+        }
         let mut validate = Some(validate);
         for pack in self.packs.values() {
+            if pack.story.war_id == WAR {
+                continue;
+            }
             let mut found = None;
             transact(self, &user.to_string(), pack, |p| {
                 let Some(snapshot) = &p.encounter else {

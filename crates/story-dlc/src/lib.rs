@@ -13,7 +13,7 @@ mod encounter;
 pub use encounter::{Battle, Enemy, Guest};
 mod runtime;
 mod timeline;
-pub use runtime::{Library, attach, mount, routes};
+pub use runtime::{Encounter, Library, WAR, attach, mount, routes};
 type Flags = Map<String, Flag>;
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]

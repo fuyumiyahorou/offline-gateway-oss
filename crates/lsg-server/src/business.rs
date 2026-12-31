@@ -54,6 +54,7 @@ pub mod client_route_parity;
 mod collection;
 pub mod command_spells;
 mod commands;
+mod corridor;
 mod costume;
 mod craft;
 mod dlc_battle;
@@ -701,6 +702,33 @@ impl Gateway {
             )?;
             i
         };
+        if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.clone()) {
+            let user = self.slots[index].identity.user_id;
+            if matches!(path, "/tutorial/eventSet" | "/tutorial/eventFlagSet")
+                && number(&fields, "eventId")? == -1
+                && rows(&self.slots[index].tables, "battle")?.is_empty()
+                && lib.corridor_snapshot(user)?.is_some()
+            {
+                return corridor::tutorial(
+                    &self.master,
+                    &self.slots[index].tables,
+                    path,
+                    &fields,
+                    at,
+                );
+            }
+            if path == "/battle/resume"
+                && let Some(frozen) = lib.corridor_snapshot(user)?
+                && frozen["battle"]["id"] == number(&fields, "battleId")?
+            {
+                let mut shadow = corridor::shadow(user);
+                shadow["battle"] = json!([frozen["battle"]]);
+                return battle_control::resume(&self.master, &shadow, &fields, at, None);
+            }
+            if matches!(path, "/home/top" | "/login/top" | "/present/list") {
+                self.corridor_pay(&lib, index, at)?;
+            }
+        }
         if story_engine::ROUTES.contains(&path)
             && let Some(p) = &self.pack
             && kaleidoscope::owns(number(&fields, "questId")?, p.readers)
@@ -734,7 +762,11 @@ impl Gateway {
                     json!({"battleId":0,"battleResult":1,"freeShopIds":[],"returnRarePriShopIds":[],"oldUserGame":slot.tables["userGame"],"oldUserQuest":old,"oldUserSvt":slot.tables["userSvt"],"oldUserSvtCollection":slot.tables["userSvtCollection"],"oldUserEquip":[],"phaseClearQp":0,"originalPhaseClearQp":0,"friendshipExpBase":0,"rewardInfos":[]}),
                 )
             };
-            return Ok(packet(nid, success, json!({"userQuest":quests}), at));
+            let result = packet(nid, success, json!({"userQuest":quests}), at);
+            if lib.is_corridor(q) {
+                self.corridor_pay(&lib.clone(), index, at)?;
+            }
+            return Ok(result);
         }
         let mut dlc_menu = None;
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.clone()) {
@@ -776,7 +808,9 @@ impl Gateway {
             {
                 let report = lsg_crypto_codec::battle::decode_result(text(&fields, "result")?)?;
                 if report["battleId"].as_i64().is_some_and(dlc_battle::owns) {
-                    return self.dlc_result(&lib, index, &report, at);
+                    let result = self.dlc_result(&lib, index, &report, at)?;
+                    self.corridor_pay(&lib, index, at)?;
+                    return Ok(result);
                 }
             }
         }
@@ -863,6 +897,9 @@ impl Gateway {
                     self.slots[index].identity.user_id,
                     at,
                 )?;
+                if pack.dlc.as_ref().is_some_and(|lib| lib.is_corridor(q)) {
+                    payload["cache"]["updated"]["userFollower"][0]["expireAt"] = json!(at + 1);
+                }
                 payload
             } else if let Some((mapped, view)) = self.replay_source_view(index, &fields, at)? {
                 let canonical = std::mem::replace(&mut self.slots[index].tables, view);

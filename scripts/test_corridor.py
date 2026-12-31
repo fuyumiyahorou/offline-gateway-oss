@@ -1,0 +1,41 @@
+import itertools
+import unittest
+from corridor import POOLS, party, story
+
+
+class CorridorTests(unittest.TestCase):
+    def test_all_shells_are_locked_and_disjoint(self):
+        pack = story({i: f"Actor {i}" for i in range(1, 8)})
+        ids = {pack["war_id"]}
+        keys = set()
+        for scene in pack["scenes"]:
+            self.assertNotIn(scene["id"], keys)
+            keys.add(scene["id"])
+            values = [scene[k] for k in ("spot_id", "script_id", "quest_id")]
+            if "battle_encounter" in scene:
+                values.append(scene["quest_id"] + 1)
+                battle = scene["battle_encounter"]
+                self.assertEqual(battle["party_mode"], "locked_npc_only")
+                self.assertEqual(len({m["svt_id"] for m in battle["npcs"]}), len(battle["npcs"]))
+            for value in values:
+                self.assertNotIn(value, ids)
+                ids.add(value)
+            if scene.get("choices"):
+                self.assertEqual(len(scene["choices"]), 3)
+        self.assertEqual(sum(k.startswith("fight-") for k in keys), 480)
+
+    def test_temporary_ally(self):
+        for team, size, swap in itertools.product(range(3), range(3, 7), range(2)):
+            args = (team, size, swap, 4, True, True)
+            normal, borrowed = party(*args), party(*args, aid=True)
+            self.assertEqual(borrowed[1]["svt_id"], 700100)
+            self.assertEqual(normal[:1]+normal[2:], borrowed[:1]+borrowed[2:])
+
+    def test_position_and_growth(self):
+        for team, size in itertools.product(range(len(POOLS)), range(3, 7)):
+            a = party(team, size, 0, 0, 0, 0)
+            b = party(team, size, 1, 4, 1, 1)
+            self.assertEqual(a[0]["svt_id"], b[-1]["svt_id"])
+            self.assertEqual(b[-1]["np_level"], 2)
+            self.assertEqual(b[0]["equip"]["svt_id"], 9400180)
+            self.assertTrue(all(m["level"] == 60 for m in b))

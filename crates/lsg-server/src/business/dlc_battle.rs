@@ -247,7 +247,7 @@ impl Gateway {
         } else {
             fields
         };
-        let snapshot = lib.start_battle(user, q, key, || {
+        let build = |plan: Option<story_dlc::Encounter>| -> Result<_> {
             let mut shadow = slot.tables.clone();
             let mut counters = slot.counters.clone();
             counters.insert(
@@ -267,12 +267,19 @@ impl Gateway {
                 )?
             };
             let seed = economy_rules::random_below(i32::MAX as u64)? as i64 + 1;
+            let mut request = fields.clone();
+            if plan.is_some() {
+                shadow = corridor::shadow(user);
+                request.insert("activeDeckId".into(), json!(1));
+                counters.retain(|key, _| key == "tutorial:battle_id");
+                request.insert("userEquipId".into(), json!(0));
+            }
             engine.setup_source(
                 &self.master,
                 &mut shadow,
                 &mut counters,
                 battle_engine::Setup {
-                    fields,
+                    fields: &request,
                     at,
                     seed,
                     selection: selection.as_ref(),
@@ -282,9 +289,17 @@ impl Gateway {
             )?;
             let battle = &mut shadow["battle"][0];
             battle["questId"] = json!(q);
+            if let Some(plan) = plan {
+                corridor::configure(battle, &plan)?;
+            }
             let frozen = json!({"battle":battle,"selection":selection});
             Ok(rmp_serde::from_slice(&rmp_serde::to_vec_named(&frozen)?)?)
-        })?;
+        };
+        let snapshot = if lib.is_corridor(q) {
+            lib.start_corridor(user, q, |plan| build(Some(plan)))?
+        } else {
+            lib.start_battle(user, q, key, || build(None))?
+        };
         let frozen = serde_json::to_value(snapshot)?;
         let mut payload = packet(
             "battle_setup",
@@ -328,10 +343,22 @@ impl Gateway {
             |frozen| {
                 let frozen = serde_json::to_value(frozen)?;
                 let battle = &frozen["battle"];
+                // A corridor release marker is not a played quest. Supply the
+                // selected row only to the native result snapshot consumer.
+                let corridor=battle["questId"].as_u64().and_then(|v|u32::try_from(v).ok()).is_some_and(|q|lib.is_corridor(q));
+                if corridor {
+                    rows_mut(&mut shadow,"userQuest")?.push(json!({"userId":user,"questId":battle["questId"],"questPhase":0,"clearNum":0,"challengeNum":0,"status":0,"isNew":false,"isEternalOpen":false,"expireAt":0,"createdAt":at,"updatedAt":at,"lastStartedAt":at}));
+                }
                 shadow["battle"] = json!([battle]);
                 success = engine.snapshot(&shadow, report)?;
                 shadow["battle"] = json!([]);
                 battle_snapshot::project(&mut success, &shadow, battle)?;
+                if corridor{
+                    // There are no owned participants eligible for bond or EXP.
+                    success["myDeck"]["svts"]=json!([]);
+                    success["oldUserSvt"]=json!([]);
+                    success["oldUserSvtCollection"]=json!([]);
+                }
                 Ok(())
             },
         )?;

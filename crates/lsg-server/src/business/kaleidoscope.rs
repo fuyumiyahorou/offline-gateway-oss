@@ -74,10 +74,16 @@ pub(super) fn mount(
         *out = json!({"mstWar":[],"mstMap":[],"mstSpot":[],"mstQuest":[],"mstQuestPhase":[]});
     }
     let packs = out["mstWar"].as_array_mut().context("DLC wars")?;
-    if !packs.is_empty() {
-        for pack in packs {
+    let mut dlc = false;
+    for pack in packs {
+        if pack["id"] == story_dlc::WAR {
+            pack["parentWarId"] = json!(ROOT);
+        } else {
             pack["parentWarId"] = json!(ROOT + 5);
+            dlc = true;
         }
+    }
+    if dlc {
         menu(out, ROOT + 5, ROOT, "Story DLC", ROOT + 5, 100);
     }
     menu(out, ROOT, 0, "Kaleidoscope Gate", ROOT, 4999);

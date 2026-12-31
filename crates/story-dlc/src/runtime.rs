@@ -21,7 +21,9 @@ pub struct Library {
     db: Mutex<Connection>,
 }
 type Shared = Arc<Library>;
+mod corridor;
 mod native;
+pub use corridor::{Encounter, WAR};
 
 fn project(root: &Path, ids: &Map<u32, String>, packs: &Map<String, Pack>) -> Result<bytes::Bytes> {
     let mut view = json!({"mstWar":[],"mstSpot":[],"mstQuest":[],"mstQuestRelease":[]});
@@ -147,6 +149,15 @@ pub fn mount(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
                 anyhow::bail!("{} conflicts with {other} ID {id}", m.pack_id)
             }
         }
+        for scene in &story.scenes {
+            if story.war_id == WAR && scene.battle_encounter.as_ref().is_some_and(Battle::locked) {
+                let count = scene.quest_id + 1;
+                ensure!(
+                    ids.insert(count, m.pack_id.clone()).is_none(),
+                    "fixed party restriction collision {count}"
+                );
+            }
+        }
         ensure!(
             packs
                 .insert(
@@ -164,6 +175,12 @@ pub fn mount(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
     if packs.is_empty() {
         return Ok(None);
     }
+    ensure!(
+        packs
+            .values()
+            .all(|p| p.story.war_id != WAR || p.story.pack_id == "nameless-corridor"),
+        "reserved corridor war"
+    );
     let master = project(
         c.business
             .runtime_pack
@@ -201,6 +218,15 @@ pub fn mount(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
         db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == 1398035026,
         "foreign story database"
     );
+    if let Some(pack) = packs.get("nameless-corridor") {
+        ensure!(
+            pack.story.war_id == WAR
+                && pack.story.native.is_some()
+                && pack.story.rewind_id.is_none(),
+            "invalid corridor"
+        );
+        corridor::schema(&db)?;
+    }
     let lib = Arc::new(Library {
         master,
         packs,
@@ -230,7 +256,11 @@ pub fn routes(router: Router, lib: Arc<Library>) -> Router {
 }
 async fn catalog(State(lib): State<Shared>) -> Json<Value> {
     Json(json!(
-        lib.packs.values().map(|p| &p.manifest).collect::<Vec<_>>()
+        lib.packs
+            .values()
+            .filter(|p| p.story.war_id != WAR)
+            .map(|p| &p.manifest)
+            .collect::<Vec<_>>()
     ))
 }
 async fn file(
@@ -466,7 +496,11 @@ async fn control(
         .cloned()
         .ok_or(StatusCode::UNAUTHORIZED)?;
     tokio::task::spawn_blocking(move || {
-        let pack = lib.packs.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+        let pack = lib
+            .packs
+            .get(&id)
+            .filter(|p| p.story.war_id != WAR)
+            .ok_or(StatusCode::NOT_FOUND)?;
         execute(&lib, &account, pack, req)
             .map(Json)
             .map_err(|_| StatusCode::CONFLICT)
