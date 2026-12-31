@@ -145,15 +145,16 @@ pub fn receive(
     counters: &mut BTreeMap<String, i64>,
     at: i64,
 ) -> Result<Value> {
-    receive_mode(master, tables, fields, counters, at, None)
+    receive_mode(master, tables, fields, counters, at, None, &BTreeMap::new())
 }
-fn receive_mode(
+pub(super) fn receive_mode(
     master: &Value,
     tables: &mut Value,
     fields: &Fields,
     counters: &mut BTreeMap<String, i64>,
     at: i64,
     battle_ids: Option<&[i64]>,
+    snapshots: &BTreeMap<i64, Value>,
 ) -> Result<Value> {
     let ids = array_field(fields, "presentIds")?;
     let requested = ids.len();
@@ -347,7 +348,7 @@ fn receive_mode(
                     let lv = gift["lv"].as_i64().unwrap_or(1).max(1);
                     let form = gift["limitCount"].as_i64().unwrap_or(0);
                     let key = (id, lv, form);
-                    let card = if let Some(template) = templates.get(&key) {
+                    let mut card = if let Some(template) = templates.get(&key) {
                         let mut card = template.clone();
                         card["id"] = json!(next_id);
                         card
@@ -401,6 +402,31 @@ fn receive_mode(
                         templates.insert(key, card.clone());
                         card
                     };
+                    if let Some(s) = snapshots.get(&gift["presentId"].as_i64().context("gift id")?)
+                    {
+                        ensure!(
+                            quantity == 1
+                                && s["svtId"] == id
+                                && s["lv"] == lv
+                                && s["limitCount"] == form
+                                && def["type"] == 1,
+                            "snapshot mismatch"
+                        );
+                        for field in ["skillLv1", "skillLv2", "skillLv3"] {
+                            ensure!(
+                                s[field].as_i64().is_some_and(|v| (1..=10).contains(&v)),
+                                "skill level"
+                            );
+                            card[field] = s[field].clone();
+                        }
+                        ensure!(
+                            s["treasureDeviceLv"]
+                                .as_i64()
+                                .is_some_and(|v| (1..=5).contains(&v)),
+                            "np level"
+                        );
+                        card["treasureDeviceLv1"] = s["treasureDeviceLv"].clone();
+                    }
                     let first = matches!(def["type"].as_i64().context("card type")?, 1 | 2 | 6)
                         && collection::card(tables, &card, at)?;
                     rows_mut(tables, "userSvt")?.push(card);
@@ -429,6 +455,55 @@ fn receive_mode(
     });
     Ok(native)
 }
+#[test]
+fn corridor_claim_is_exact_and_never_copies_passives() -> Result<()> {
+    let master = json!({"mstSvt":[{"id":100100,"type":1,"expType":5}],
+       "mstSvtLimit":[{"svtId":100100,"limitCount":0,"hpBase":1,"atkBase":2},
+       {"svtId":100100,"limitCount":3,"lvMax":80,"hpBase":1000,"hpMax":9000,"atkBase":500,"atkMax":6500}],
+       "mstSvtExp":[{"type":5,"lv":59,"exp":765432},{"type":5,"lv":60,"curve":750}]});
+    let mut t = json!({"userGame":[{"userId":7,"svtKeep":0,"svtEquipKeep":1}],"userSvt":[],"userSvtStorage":[],"userSvtCollection":[],
+      "userPresentBox":[{"presentId":17,"receiveUserId":7,"objectId":100100,"num":1,"giftType":1,"lv":60,"limitCount":3}]});
+    let f =
+        serde_json::from_value(json!({"presentIds":[17],"itemSelectIdx":-1,"itemSelectNum":0}))?;
+    let s = BTreeMap::from([(
+        17,
+        json!({"svtId":100100,"lv":60,"limitCount":3,"skillLv1":8,"skillLv2":7,"skillLv3":6,"treasureDeviceLv":2,"classPassive":[990015]}),
+    )]);
+    let mut c = BTreeMap::new();
+    let claim =
+        |t: &mut Value, c: &mut BTreeMap<_, _>| receive_mode(&master, t, &f, c, 123, None, &s);
+    assert_eq!(claim(&mut t, &mut c)?["overflowType"], 1);
+    assert_eq!(t["userPresentBox"][0]["presentId"], 17);
+    t["userGame"][0]["svtKeep"] = json!(2);
+    claim(&mut t, &mut c)?;
+    assert!(claim(&mut t, &mut c).is_err());
+    let a = &t["userSvt"][0];
+    for (k, n) in [
+        ("lv", 60),
+        ("limitCount", 3),
+        ("skillLv1", 8),
+        ("skillLv2", 7),
+        ("skillLv3", 6),
+        ("treasureDeviceLv1", 2),
+        ("exp", 765432),
+        ("hp", 7000),
+        ("atk", 5000),
+    ] {
+        assert_eq!(a[k], n);
+    }
+    assert!(a.get("classPassive").is_none());
+    for (k, n) in [
+        ("status", 2),
+        ("getNum", 1),
+        ("totalGetNum", 1),
+        ("maxLv", 60),
+        ("maxLimitCount", 3),
+    ] {
+        assert_eq!(t["userSvtCollection"][0][k], n);
+    }
+    Ok(())
+}
+
 pub fn grant(
     master: &Value,
     tables: &mut Value,
@@ -463,7 +538,15 @@ fn grant_mode(
     tables["userPresentBox"] = json!(temporary);
     let fields =
         serde_json::from_value(json!({"presentIds":ids,"itemSelectIdx":-1,"itemSelectNum":0}))?;
-    let native = receive_mode(master, tables, &fields, counters, at, battle_ids)?;
+    let native = receive_mode(
+        master,
+        tables,
+        &fields,
+        counters,
+        at,
+        battle_ids,
+        &BTreeMap::new(),
+    )?;
     ensure!(
         rows(tables, "userPresentBox")?.is_empty(),
         "reward inventory capacity exceeded"

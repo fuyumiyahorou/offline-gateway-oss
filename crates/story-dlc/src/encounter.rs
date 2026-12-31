@@ -25,14 +25,14 @@ enum Mode {
 pub struct Guest {
     pub slot: u8,
     pub svt_id: i32,
-    level: u8,
-    ascension: u8,
+    pub(crate) level: u8,
+    pub(crate) ascension: u8,
     hp: i32,
     atk: i32,
     skill_ids: [i32; 3],
-    skill_levels: [u8; 3],
+    pub(crate) skill_levels: [u8; 3],
     np_id: i32,
-    np_level: u8,
+    pub(crate) np_level: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     equip: Option<Equipment>,
 }

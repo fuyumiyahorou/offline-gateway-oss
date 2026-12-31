@@ -15,8 +15,13 @@ SKILLS = ((5450, 92550, 57550), (37450, 19350, 94349),
           (41550, 59450, 12350), (93551, 39450, 213450),
           (89550, 81000, 229550), (36550, 79451, 33450), (16551, 36450, 41550))
 NP = (100101, 200198, 300101, 400101, 500101, 600101, 700101)
-RELICS = ("破祀 · 神性 +5%", "先声 · 攻击 +15% / 3T", "回拨 · 冷却 -1 / 各一次",
-          "余烬 · 毅力 1000", "透镜 · 贯通 5T")
+RELICS = (
+    ("白 · 破祀 · 神性 +5%", "蓝 · 疾风 · Quick +20% 1T", "白 · 回响 · NP 威力 +8% 1T"),
+    ("蓝 · 先声 · 攻击 +15% 3T", "白 · 助阵 · 攻击 +10% 3T", "白 · 突袭 · 攻击 +20% 1T"),
+    ("金 · 回拨 · 冷却 -1 各一次", "白 · 火种 · NP +10%", "金 · 燃芯 · NP +30%"),
+    ("金 · 余烬 · 毅力 1000", "蓝 · 壁垒 · 防御 +20% 3T", "金 · 庇护 · 无敌 1次 3T"),
+    ("金 · 透镜 · 贯通 5T", "蓝 · 赤焰 · Buster +10% 3T", "白 · 锐意 · 暴击 +15% 1次 1T"),
+)
 
 
 def party(team, size, swap, rank, ce, boost, aid=False):
@@ -28,7 +33,7 @@ def party(team, size, swap, rank, ce, boost, aid=False):
     result = []
     for pos, i in enumerate(order, 1):
         member = dict(slot=pos, svt_id=i * 100000 + 100, level=40 + 5 * rank,
-                      hp=8000 + rank * 700, atk=6500 + rank * 550, ascension=3,
+                      hp=8000 + rank * 700, atk=6500 + rank * 550, ascension=4 if i == 6 and rank >= 3 else 3,
                       skill_ids=SKILLS[i-1], skill_levels=[4 + rank] * 3,
                       np_id=NP[i-1], np_level=1 + int(boost and i == POOLS[team][0]))
         if ce and pos == 1:
@@ -74,9 +79,10 @@ def story(names):
         for life in range(3):
             page(f"menu-{floor}-{life}", f"第 {floor} 层 · 余光 × {life}",
                  ["构筑", "换位 · 首尾", "离塔"])
-    for mask in range(32):
-        items = [s for i, s in enumerate(RELICS) if mask & (1 << i)]
-        page(f"bag-{mask}", "构筑 · 遗物", line=" / ".join(items) or "无遗物")
+    page("bag-empty", "构筑 · 遗物", line="无遗物")
+    for group, items in enumerate(RELICS):
+        for variant, item in enumerate(items):
+            page(f"bag-{group}-{variant}", "构筑 · 遗物", line=item)
     for team, size in itertools.product(range(3), range(3, 7)):
         roster = POOLS[team][:size]
         for swap in range(2):
@@ -85,22 +91,28 @@ def story(names):
                 order[0], order[-1] = order[-1], order[0]
             page(f"team-{team}-{size}-{swap}", "构筑 · 队伍",
                  line=" / ".join(names[i] for i in order))
-        for option in range(2):
+            page(f"prize-{team}-{size}-{swap}", "登顶 · 择一",
+                 [names[i] for i in order] + ["放弃 · 改领 10000 QP"],
+                 "保留 Lv / 再临 / 技能 / NP · 送入 · 礼箱")
+        for index in range(6):
+            variant, option = divmod(index, 2)
             recruit = "招募 · " + names[POOLS[team][size]] if size < 6 else "下战 · 敌 HP -10%"
             for floor in [1, 2, 4, 6, 7, 9, 10]:
+                if variant and floor in (2, 7):
+                    continue
                 choices = {
-                    1: [recruit, "训练 · 全队", RELICS[0]],
+                    1: [recruit, "训练 · 全队", RELICS[0][variant]],
                     2: [recruit, "礼装 · 首席 NP 30%", "训练 · 全队"],
-                    4: [RELICS[1], recruit, "训练 · 全队"],
-                    6: [RELICS[2], names[roster[0]] + " · NP Lv +1", recruit],
+                    4: [RELICS[1][variant], recruit, "训练 · 全队"],
+                    6: [RELICS[2][variant], names[roster[0]] + " · NP Lv +1", recruit],
                     7: [recruit, "首席 · NP 30% 或补给", "训练 · 全队"],
-                    9: [RELICS[3], recruit, "训练 · 全队"],
-                    10: [RELICS[4], recruit, "训练 · 全队"],
+                    9: [RELICS[3][variant], recruit, "训练 · 全队"],
+                    10: [RELICS[4][variant], recruit, "训练 · 全队"],
                 }[floor]
                 # The second pack changes a benefit as well as the presentation order.
                 if option and floor in (2, 4, 7, 9, 10):
                     choices[2] = "强袭 · 下战敌 HP / ATK -10%"
-                page(f"pick-{floor}-{team}-{size}-{option}", f"第 {floor} 层 · 战利品",
+                page(f"pick-{floor}-{team}-{size}-{index}", f"第 {floor} 层 · 战利品",
                      choices[option:]+choices[:option], "满级时 / 重复时：下战敌 ATK -10%")
     for floor in (3, 8):
         page(f"event-{floor}", "岔路 · " + ("镜湖" if floor == 3 else "暗流"),
@@ -121,12 +133,13 @@ def story(names):
             continue
         page("aid-" + "-".join(map(str, args)), "援军 · " + names[7],
              members=party(*args, aid=True))
-    for team, size, option in itertools.product(range(3), range(3, 7), range(2)):
+    for team, size, index in itertools.product(range(3), range(3, 7), range(6)):
+        variant, option = divmod(index, 2)
         recruit = ("招募 · " + names[POOLS[team][size]]) if size < 6 else "下战 · 敌 HP -10%"
         for floor in (4, 9):
-            choices = [RELICS[1 if floor == 4 else 3], recruit,
-                       "金 · " + RELICS[4] if floor == 4 else "强化 · 下战敌 HP / ATK -10%"]
-            page(f"risk-{floor}-{team}-{size}-{option}", "险路 · 回报",
+            choices = [RELICS[1 if floor == 4 else 3][variant], recruit,
+                       RELICS[4][0] if floor == 4 else "强化 · 下战敌 HP / ATK -10%"]
+            page(f"risk-{floor}-{team}-{size}-{index}", "险路 · 回报",
                  choices[option:]+choices[:option])
     page("last", "第 10 层 · 战利品", ["下战 · 敌 HP -10%", "训练 · 全队", "下战 · 敌 ATK -10%"])
     return dict(pack_id=PACK, version="1.1", title="无记名 · 回廊", war_id=WAR,
@@ -139,6 +152,7 @@ def main():
     parser.add_argument("master", type=Path)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--banner", type=Path, default=Path(__file__).resolve().parents[1] / "assets/corridor.png")
     args = parser.parse_args()
     db = sqlite3.connect(args.master.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
     data = b"".join(row[0] for row in db.execute(
@@ -151,7 +165,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.output) as directory:
         root = Path(directory)
         (root / "assets").mkdir()
-        shutil.copyfile(Path(__file__).resolve().parents[1] / "assets/corridor.png",
+        shutil.copyfile(args.banner,
                         root / "assets/corridor.png")
         (root / "story.json").write_text(json.dumps(story(names)), encoding="utf8")
         subprocess.run([args.compiler.resolve(), root, args.output], check=True)

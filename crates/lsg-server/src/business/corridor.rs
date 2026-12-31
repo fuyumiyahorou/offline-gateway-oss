@@ -47,7 +47,12 @@ pub(super) fn configure(battle: &mut Value, plan: &story_dlc::Encounter) -> Resu
         let passives = rows_mut(actor, "classPassive")?;
         for id in &plan.relics {
             // Party-wide start effects, if admitted, have exactly one carrier.
-            if index > 0 && matches!(id, 990159 | 990130 | 990344) {
+            if index > 0
+                && matches!(
+                    id,
+                    990411 | 990414 | 991284 | 992808 | 990367 | 992381 | 994401 | 5135001
+                )
+            {
                 continue;
             }
             let v = json!(id);
@@ -131,8 +136,19 @@ impl Gateway {
     ) -> Result<()> {
         let slot = &mut self.slots[index];
         let user = slot.identity.user_id;
+        let mut pending = Vec::new();
         for (week, target) in lib.corridor_awards(user)? {
-            let key = format!("corridor:week:{week}");
+            pending.push((format!("corridor:week:{week}"), target, Value::Null));
+        }
+        for (run, data) in lib.corridor_prizes(user)? {
+            let prize: Value = serde_json::from_str(&data)?;
+            pending.push((
+                format!("corridor:prize:{run}"),
+                if prize.is_null() { 10000 } else { 1 },
+                prize,
+            ));
+        }
+        for (key, target, prize) in pending {
             let paid = metadata(&slot.hot, &key)?
                 .map(|v| v.parse::<i64>())
                 .transpose()?
@@ -159,7 +175,19 @@ impl Gateway {
                 )
                 .checked_add(1)
                 .context("present id exhausted")?;
-            gifts.push(json!({"presentId":id,"receiveUserId":user,"objectId":1,"num":target-paid,"giftType":2,"lv":0,"limitCount":0,"isAuto":false,"fromType":0,"fromId":0,"flag":0,"message":"Nameless Corridor","messageId":0,"messageRefType":0,"createdAt":at,"updatedAt":at}));
+            let mut meta = BTreeMap::from([(key.clone(), target.to_string())]);
+            let (kind, object, lv, form) = if prize.is_null() {
+                (2, json!(1), json!(0), json!(0))
+            } else {
+                meta.insert(format!("corridor:gift:{id}"), prize.to_string());
+                (
+                    1,
+                    prize["svtId"].clone(),
+                    prize["lv"].clone(),
+                    prize["limitCount"].clone(),
+                )
+            };
+            gifts.push(json!({"presentId":id,"receiveUserId":user,"objectId":object,"num":target-paid,"giftType":kind,"lv":lv,"limitCount":form,"isAuto":false,"fromType":0,"fromId":0,"flag":0,"message":"Nameless Corridor","messageId":0,"messageRefType":0,"createdAt":at,"updatedAt":at}));
             let rev = revision(&slot.hot)?;
             let counters = BTreeMap::from([("alloc:present".into(), id)]);
             let mut changed = Map::new();
@@ -168,9 +196,9 @@ impl Gateway {
                 &mut slot.hot,
                 rev,
                 &changed,
-                &BTreeMap::from([(key, target.to_string())]),
+                &meta,
                 &counters,
-                &json!({"kind":"corridor.reward","week":week,"amount":target-paid,"present":id,"at":at}),
+                &json!({"kind":"corridor.reward","award":key,"amount":target-paid,"present":id,"at":at}),
             )?;
             slot.counters.extend(counters);
             slot.tables["userPresentBox"] = changed.remove("userPresentBox").unwrap();
@@ -216,7 +244,7 @@ mod tests {
                 roll: 5,
                 hp: 100,
                 atk: 100,
-                relics: vec![990417, 3034000, 990130, 990130],
+                relics: vec![990417, 3034000, 990411, 990411],
             },
         )?;
         let info = &b["battleInfo"];
@@ -227,7 +255,7 @@ mod tests {
         assert_eq!(info["userSvt"][4]["hp"], 38000);
         assert_eq!(
             info["userSvt"][0]["classPassive"],
-            json!([990417, 3034000, 990130])
+            json!([990417, 3034000, 990411])
         );
         for actor in &rows(info, "userSvt")?[1..3] {
             assert_eq!(actor["classPassive"], json!([990417, 3034000]));

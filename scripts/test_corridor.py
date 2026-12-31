@@ -1,6 +1,6 @@
 import itertools
 import unittest
-from corridor import POOLS, display_name, party, story
+from corridor import RELICS, POOLS, display_name, party, story
 
 
 class CorridorTests(unittest.TestCase):
@@ -25,7 +25,18 @@ class CorridorTests(unittest.TestCase):
                 self.assertNotIn(value, ids)
                 ids.add(value)
             if scene.get("choices"):
-                self.assertEqual(len(scene["choices"]), 3)
+                if scene["id"].startswith("prize-"):
+                    _, team, size, swap = scene["id"].split("-")
+                    members = party(int(team), int(size), int(swap), 4, False, True)
+                    labels = [c["label"] for c in scene["choices"]]
+                    self.assertEqual(labels[:-1], [f"Actor {m['svt_id']//100000}" for m in members])
+                    self.assertIn("10000 QP", labels[-1])
+                else:
+                    self.assertEqual(len(scene["choices"]), 3)
+        self.assertEqual(sum(k.startswith("prize-") for k in keys), 24)
+        labels = {c["label"] for p in pack["scenes"] for c in p.get("choices", [])}
+        bag = {p["dialogue"][0] for p in pack["scenes"] if p["id"].startswith("bag-")}
+        self.assertEqual(len(set(itertools.chain(*RELICS)) & labels & bag), 15)
         self.assertEqual(sum(k.startswith("fight-") for k in keys), 480)
 
     def test_temporary_ally(self):
@@ -43,3 +54,5 @@ class CorridorTests(unittest.TestCase):
             self.assertEqual(b[-1]["np_level"], 2)
             self.assertEqual(b[0]["equip"]["svt_id"], 9400180)
             self.assertTrue(all(m["level"] == 60 for m in b))
+            for m in b:
+                self.assertEqual(m["ascension"], 4 if m["svt_id"] == 600100 else 3)

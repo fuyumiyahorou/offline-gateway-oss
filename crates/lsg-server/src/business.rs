@@ -1766,7 +1766,32 @@ impl Gateway {
                     )?;
                 }
                 "/present/receive" => {
-                    success = present::receive(&self.master, &mut next, &fields, &mut counters, at)?
+                    let mut snapshots = BTreeMap::new();
+                    let ids = array_field(&fields, "presentIds")?;
+                    ensure!(ids.len() <= 100, "present batch outside limit");
+                    for value in ids {
+                        let id = value.as_i64().context("present id")?;
+                        if let Some(data) = metadata(&slot.hot, &format!("corridor:gift:{id}"))? {
+                            snapshots.insert(id, serde_json::from_str(&data)?);
+                        }
+                    }
+                    success = present::receive_mode(
+                        &self.master,
+                        &mut next,
+                        &fields,
+                        &mut counters,
+                        at,
+                        None,
+                        &snapshots,
+                    )?;
+                    for id in snapshots.keys() {
+                        if !rows(&next, "userPresentBox")?
+                            .iter()
+                            .any(|v| v["presentId"] == *id)
+                        {
+                            meta.insert(format!("corridor:gift:{id}"), "null".into());
+                        }
+                    }
                 }
                 "/storage/takein" | "/storage/takeout" => {
                     success = inventory::transfer(&self.master, &mut next, path, &fields)?;

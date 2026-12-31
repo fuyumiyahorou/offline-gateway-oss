@@ -2,7 +2,13 @@
 use super::*;
 pub const WAR: u32 = 1_855_000_000;
 const ID: &str = "nameless-corridor";
-const RELICS: [u32; 5] = [991376, 990417, 3034000, 990081, 960528];
+const RELICS: [[u32; 3]; 5] = [
+    [991376, 990367, 992381],
+    [990417, 994401, 5135001],
+    [3034000, 990015, 990035],
+    [990081, 990411, 991284],
+    [960528, 990414, 992808],
+];
 
 #[derive(Serialize, Deserialize, Default)]
 struct Run {
@@ -22,6 +28,8 @@ struct Run {
     route: u8,
     #[serde(default)]
     risk: bool,
+    #[serde(default)]
+    early_gold: bool,
     page: String,
     frozen: Option<Value>,
 }
@@ -58,6 +66,21 @@ impl Run {
         let data = Sha256::digest([self.seed.to_le_bytes().as_slice(), &[self.floor]].concat());
         u64::from_le_bytes(data[..8].try_into().unwrap())
     }
+    fn variant(&self, group: usize) -> usize {
+        if group == 4 && self.early_gold {
+            return 0;
+        }
+        ((self.seed / 3u64.pow(group as u32 + 1)) % 3) as usize
+    }
+    fn bag(&self, start: usize) -> String {
+        if let Some(group) = (start..5).find(|g| self.mask & (1 << g) != 0) {
+            format!("bag-{group}-{}", self.variant(group))
+        } else if start == 0 {
+            "bag-empty".into()
+        } else {
+            format!("team-{}-{}-{}", self.team, self.size, self.swap as u8)
+        }
+    }
     fn encounter(&self) -> Encounter {
         Encounter {
             floor: self.floor,
@@ -71,7 +94,7 @@ impl Run {
             relics: RELICS
                 .iter()
                 .enumerate()
-                .filter_map(|(i, v)| (self.mask & (1 << i) != 0).then_some(*v))
+                .filter_map(|(i, v)| (self.mask & (1 << i) != 0).then_some(v[self.variant(i)]))
                 .collect(),
         }
     }
@@ -95,14 +118,23 @@ impl Run {
         if f == 0 {
             return vec!["start".into()];
         }
+        let option = self.roll() % 2
+            + 2 * match f {
+                1 => self.variant(0),
+                4 => self.variant(1),
+                6 => self.variant(2),
+                9 => self.variant(3),
+                10 => self.variant(4),
+                _ => 0,
+            } as u64;
         let main = match f {
             3 | 8 => format!("event-{f}"),
             5 | 11 => format!("camp-{f}"),
             10 if self.reward && self.mask & 16 != 0 => "last".into(),
             4 | 9 if self.reward && self.risk => {
-                format!("risk-{f}-{}-{}-{}", self.team, self.size, self.roll() % 2)
+                format!("risk-{f}-{}-{}-{}", self.team, self.size, option)
             }
-            _ if self.reward => format!("pick-{f}-{}-{}-{}", self.team, self.size, self.roll() % 2),
+            _ if self.reward => format!("pick-{f}-{}-{}-{}", self.team, self.size, option),
             _ => self.fight(),
         };
         if self.frozen.is_some() {
@@ -139,7 +171,7 @@ impl Run {
             self.route = 0;
             self.cleared = self.floor;
             if self.floor == 12 {
-                self.page = "end".into()
+                self.page = format!("prize-{}-{}-{}", self.team, self.size, self.swap as u8)
             } else {
                 self.reward = true
             }
@@ -151,7 +183,8 @@ impl Run {
     }
     fn choose(&mut self, id: &str, i: u8, seed: u64, at: i64) -> Result<()> {
         ensure!(
-            self.active().iter().any(|s| s == id) && i < 3,
+            self.active().iter().any(|s| s == id)
+                && (i < 3 || (id.starts_with("prize-") && i <= self.size)),
             "stale corridor action"
         );
         self.page.clear();
@@ -161,6 +194,16 @@ impl Run {
                 1 => self.page = "rules".into(),
                 _ => {}
             },
+            _ if id.starts_with("prize-") => {
+                ensure!(
+                    self.floor == 12
+                        && self.cleared == 12
+                        && self.frozen.is_none()
+                        && i <= self.size,
+                    "not cleared"
+                );
+                self.page = "end".into()
+            }
             "rules" => {}
             "leave" => {
                 if i == 1 {
@@ -170,19 +213,23 @@ impl Run {
             "end" => {
                 self.page = match i {
                     0 => "report".into(),
-                    1 => format!("bag-{}", self.mask),
+                    1 => self.bag(0),
                     _ => "exit".into(),
                 }
             }
             "loss" => self.page = "exit".into(),
             "report" => self.page = "end".into(),
             _ if id.starts_with("menu-") => match i {
-                0 => self.page = format!("bag-{}", self.mask),
+                0 => self.page = self.bag(0),
                 1 => self.swap = !self.swap,
                 _ => self.page = "leave".into(),
             },
             _ if id.starts_with("bag-") => {
-                self.page = format!("team-{}-{}-{}", self.team, self.size, self.swap as u8)
+                self.page = self.bag(if id == "bag-empty" {
+                    5
+                } else {
+                    1 + id[4..5].parse::<usize>()?
+                })
             }
             _ if id.starts_with("team-") => {
                 if self.cleared == 12 {
@@ -213,7 +260,10 @@ impl Run {
             _ if id.starts_with("pick-") || id.starts_with("risk-") => {
                 let pick = (i + (self.roll() % 2) as u8) % 3;
                 match (self.floor, pick) {
-                    (4, 2) if self.risk => self.mask |= 16,
+                    (4, 2) if self.risk => {
+                        self.mask |= 16;
+                        self.early_gold = true;
+                    }
                     (9, 2) if self.risk => self.route = 5,
                     (2 | 4 | 7 | 9 | 10, 2) if self.roll() % 2 == 1 => self.route = 5,
                     (1, 2) => self.mask |= 1,
@@ -244,6 +294,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("BEGIN;
         CREATE TABLE IF NOT EXISTS corridor_run(user INTEGER PRIMARY KEY,identity TEXT NOT NULL,data BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS corridor_receipt(user INTEGER,token TEXT,digest TEXT NOT NULL,PRIMARY KEY(user,token));
+        CREATE TABLE IF NOT EXISTS corridor_prize(user INTEGER,run TEXT,data TEXT NOT NULL,PRIMARY KEY(user,run));
         CREATE TABLE IF NOT EXISTS corridor_week(user INTEGER,week INTEGER,amount INTEGER CHECK(amount BETWEEN 0 AND 100000),PRIMARY KEY(user,week));
         COMMIT;")?;
     Ok(())
@@ -273,11 +324,14 @@ impl Library {
             .optional()?;
         let mut run = Run::default();
         if let Some((pin, data)) = &row {
-            ensure!(pin == identity, "corridor version mismatch");
             run = serde_json::from_slice(data)?;
+            ensure!(
+                pin == identity || (run.floor == 0 && run.page.is_empty() && run.frozen.is_none()),
+                "corridor version mismatch"
+            );
         }
         let value = op(&mut run, &tx)?;
-        if matches!(run.page.as_str(), "exit" | "loss" | "end") {
+        if run.page.starts_with("prize-") || matches!(run.page.as_str(), "exit" | "loss" | "end") {
             tx.execute("INSERT INTO corridor_week VALUES(?,?,?) ON CONFLICT(user,week) DO UPDATE SET amount=max(amount,excluded.amount)",(i64::try_from(user)?,run.week,quota(run.cleared)))?;
             if run.page == "exit" {
                 run = Run::default()
@@ -287,7 +341,7 @@ impl Library {
             p.story.scene(&id)?;
         }
         let data = serde_json::to_vec(&run)?;
-        if row.is_none_or(|(_, old)| old != data) {
+        if row.is_none_or(|(pin, old)| &pin != identity || old != data) {
             tx.execute(
                 "INSERT OR REPLACE INTO corridor_run VALUES(?,?,?)",
                 (i64::try_from(user)?, identity, data),
@@ -295,6 +349,20 @@ impl Library {
         }
         tx.commit()?;
         Ok(value)
+    }
+    pub fn corridor_prizes(&self, user: u64) -> Result<Vec<(String, String)>> {
+        if !self.packs.contains_key(ID) {
+            return Ok(vec![]);
+        }
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        let mut stmt =
+            db.prepare("SELECT run,data FROM corridor_prize WHERE user=? ORDER BY rowid")?;
+        Ok(stmt
+            .query_map([i64::try_from(user)?], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
     pub fn corridor_awards(&self, user: u64) -> Result<Vec<(i64, i64)>> {
         if !self.packs.contains_key(ID) {
@@ -349,13 +417,54 @@ impl Library {
             let i = match route {
                 [] if !s.choices.is_empty() => return Ok(()),
                 [] => 0,
-                [n] if (1..=3).contains(n) && s.choices.len() == 3 => (*n - 1) as u8,
+                [n] if (1..=7).contains(n) && *n as usize <= s.choices.len() => (*n - 1) as u8,
                 _ => anyhow::bail!("invalid corridor choice"),
             };
             let (seed, at): (i64, i64) =
                 tx.query_row("SELECT random(),unixepoch()", [], |row| {
                     Ok((row.get(0)?, row.get(1)?))
                 })?;
+            if s.id.starts_with("prize-") {
+                // Read the locked party from the pinned pack. The client supplies only
+                // the route. No combat stats, equipment or passives cross this boundary.
+                let final_scene = self.packs[ID].story.scene(&r.fight())?;
+                let party = &final_scene
+                    .battle_encounter
+                    .as_ref()
+                    .context("missing final party")?
+                    .npcs;
+                ensure!(
+                    party.len() == usize::from(r.size) && party.len() + 1 == s.choices.len(),
+                    "invalid finalist count"
+                );
+                let prize = if i == r.size {
+                    Value::Null
+                } else {
+                    let g = &party[usize::from(i)];
+                    let form = if g.svt_id == 600100 { 4 } else { 3 };
+                    ensure!(
+                        g.slot == i + 1
+                            && matches!(
+                                g.svt_id,
+                                100100 | 200100 | 300100 | 400100 | 500100 | 600100
+                            )
+                            && g.level == 60
+                            && g.ascension == form
+                            && g.skill_levels == [8; 3]
+                            && (1..=2).contains(&g.np_level),
+                        "invalid finalist"
+                    );
+                    json!({
+                        "svtId":g.svt_id, "lv":g.level, "limitCount":g.ascension,
+                        "skillLv1":g.skill_levels[0], "skillLv2":g.skill_levels[1],
+                        "skillLv3":g.skill_levels[2], "treasureDeviceLv":g.np_level
+                    })
+                };
+                tx.execute(
+                    "INSERT INTO corridor_prize VALUES(?,?,?)",
+                    (i64::try_from(user)?, r.seed.to_string(), prize.to_string()),
+                )?;
+            }
             r.choose(&s.id, i, seed as u64, at)?;
             tx.execute(
                 "INSERT INTO corridor_receipt VALUES(?,?,?)",
@@ -407,6 +516,27 @@ impl Library {
 mod tests {
     use super::*;
     #[test]
+    fn pool_matches_pages_and_has_one_per_group() {
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..729 {
+            let mut r = Run::begin(seed, 0);
+            r.mask = 31;
+            let items = r.encounter().relics;
+            for (group, id) in items.into_iter().enumerate() {
+                seen.insert(id);
+                assert_eq!(r.bag(group), format!("bag-{group}-{}", r.variant(group)));
+                assert_eq!(id, RELICS[group][r.variant(group)]);
+            }
+            assert!(r.bag(5).starts_with("team-"));
+        }
+        assert_eq!(seen.len(), 15);
+        let mut r = Run::begin(1, 0);
+        assert!(r.choose("prize-1-3-0", 0, 0, 0).is_err());
+        r.floor = 12;
+        r.finish(false);
+        assert!(r.choose("prize-1-3-0", 0, 0, 0).is_err());
+    }
+    #[test]
     fn seeded_route_and_two_retries() -> Result<()> {
         let mut run = Run::begin(42, 0);
         let plan = run.encounter();
@@ -442,6 +572,10 @@ mod tests {
                 }
             }
             assert_eq!(fights, 8);
+            let page = r.active()[0].clone();
+            assert!(page.starts_with("prize-"));
+            r.choose(&page, r.size, 0, 0)?;
+            assert!(r.choose(&page, 0, 0, 0).is_err());
             assert_eq!(r.active(), ["end"]);
             assert_eq!(r.cleared, 12);
         }
@@ -485,7 +619,10 @@ mod tests {
         schema(&db)?;
         let mut run = Run::begin(3, 1);
         run.floor = 12;
-        let scenes:Vec<_>=[run.fight(),"menu-12-2".into(),"leave".into(),"end".into()].iter().enumerate().map(|(i,id)|json!({"id":id,"quest_id":40+i,"spot_id":100+i,"script_id":200+i,"dialogue":["OK"],"ending_id":"out"})).collect();
+        let mut scenes:Vec<_>=[run.fight(),"menu-12-2".into(),"leave".into(),"end".into(),"prize-0-3-0".into()].iter().enumerate().map(|(i,id)|json!({"id":id,"quest_id":40+i,"spot_id":100+i,"script_id":200+i,"dialogue":["OK"],"ending_id":"out"})).collect();
+        let npcs:Vec<_>=(1..=3).map(|i|json!({"slot":i,"svt_id":i*100000+100,"level":60,"ascension":3,"hp":9999,"atk":9999,"skill_ids":[1,2,3],"skill_levels":[8,8,8],"np_id":1,"np_level":2})).collect();
+        scenes[0]["battle_encounter"] = json!({"name":"Final","hp":1,"npcs":npcs});
+        scenes[4]["choices"] = json!(vec![json!({"label":"Pick","goto_scene":"end"}); 4]);
         let story: Story = serde_json::from_value(
             json!({"pack_id":ID,"title":"Tower","version":"1","war_id":WAR,"scenes":scenes}),
         )?;
@@ -528,6 +665,32 @@ mod tests {
         assert!(lib.settle_corridor(7, 101, true, |_| Ok(())).is_err());
         assert_eq!(lib.corridor_awards(7)?, vec![(0, 100000)]);
         assert!(lib.corridor_awards(8)?.is_empty());
+        let s = lib.packs[ID].story.scene("prize-0-3-0")?;
+        assert!(lib.action(8, s, "other", Some(&[1])).is_err());
+        lib.action(7, s, "skip", Some(&[]))?;
+        assert!(lib.corridor_prizes(7)?.is_empty());
+        lib.action(7, s, "same", Some(&[2]))?;
+        lib.action(7, s, "same", Some(&[2]))?;
+        assert!(lib.action(7, s, "same", Some(&[3])).is_err());
+        assert!(lib.action(7, s, "second", Some(&[4])).is_err());
+        let prizes = lib.corridor_prizes(7)?;
+        assert_eq!(prizes.len(), 1);
+        let p: Value = serde_json::from_str(&prizes[0].1)?;
+        assert_eq!(p["svtId"], 200100);
+        assert_eq!(p["treasureDeviceLv"], 2);
+        assert!(p.get("hp").is_none());
+        lib.corridor(9, |r, _| {
+            *r = Run::begin(3, 1);
+            r.floor = 12;
+            r.finish(true);
+            Ok(())
+        })?;
+        lib.action(9, s, "qp", Some(&[4]))?;
+        assert_eq!(
+            lib.corridor_prizes(9)?,
+            [("3".to_owned(), "null".to_owned())]
+        );
+        assert!(lib.action(9, s, "swap", Some(&[1])).is_err());
         Ok(())
     }
 }

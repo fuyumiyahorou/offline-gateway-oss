@@ -12,6 +12,8 @@ python scripts/corridor.py "$MASTER" target/release/story-dlc "$PACKS"
 python scripts/story_overlay.py "$OVERLAY" "$PACKS/nameless-corridor"
 ```
 
+For a private 450 x 134 PNG, pass `--banner PATH` to corridor.py when building.
+Keep that image and its generated overlay outside the repository.
 On Windows, specify story-dlc.exe. Use a new output directory. Include all other
 mounted packs in the overlay command and retain any reader options such as
 `--gate-master`. Append the generated directory to `business.story_mounts`
@@ -27,13 +29,19 @@ position. A loan replaces the second position for one fight including retries.
 Losing or retiring spends a retry. A third loss ends the run.
 
 Eight fights, two route choices and two camps lead to the final result.
-Bosses on floors six and twelve use a second health bar. The five passive
-effects are individually carried. A new run resets all combat benefits.
+Bosses on floors six and twelve use a second health bar. Five offer groups sample fifteen
+passives. Each group grants at most one item. Party effects have one carrier.
+The build view steps through owned relics and then the lineup. A new run resets all combat benefits.
 The UTC Monday week of entry determines the reward window. Reaching floors
 3, 6, 9 and 12 earns cumulative caps of 10000, 30000, 60000 and 100000 QP.
 Only the difference is delivered to the present box, including after a loss
-or voluntary exit. No ordinary quest or inventory grants are applied.
+or voluntary exit. After the final victory, open the sole pending choice and select
+one permanent member of the final lineup or an extra 10000 QP. This one-time
+choice per clear is separate from weekly QP. The present retains the member's
+level, ascension, skills and NP rank. Receiving it computes permanent stats
+from local growth tables. Loan units, equipment and relics never transfer.
 
 The generator and server graph form one versioned unit. The war ID 1855000000
 and script base 1955100 are reserved for this pack. Never substitute a different
-story at these coordinates. An incompatible saved content digest fails closed.
+story at these coordinates. Finish or abandon an active run using its original
+build before upgrading. An incompatible active run fails closed.
