@@ -2438,7 +2438,7 @@ impl Gateway {
         let mut db = Connection::open(self.config.runtime.cache.join("versions.sqlite"))?;
         if let Some(data) = self.pack.as_ref().and_then(|p| p.history.as_ref()) {
             identity["exchange_events"] = json!(exchanges);
-            identity["history_v4"] = json!(digest(&lsg_crypto_codec::json_encode(data)?));
+            identity["history_v5"] = json!(digest(&lsg_crypto_codec::json_encode(data)?));
         }
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref()) {
             identity["story_dlc"] = json!(lib.pin()?);

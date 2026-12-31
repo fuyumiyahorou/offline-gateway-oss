@@ -1,5 +1,5 @@
 //! The wire shop and the purchase master may use different rerun aliases.
-//! Use the purchase master's validated (shop, event) pairs for both.
+//! Admit by purchase owner, but preserve the client's display grouping.
 use super::*;
 
 pub(crate) fn open_events(history: &Value, counts: &BTreeMap<String, i64>) -> BTreeSet<i64> {
@@ -92,7 +92,9 @@ impl ExchangeWindow {
                 continue;
             }
             let event = n(offer, "eventId");
-            row["eventId"] = json!(event);
+            // Reparenting a rerun offer breaks the terminal's event-item groups.
+            // Both deadlines follow this offer; only its purchase owner grants access.
+            result.events.insert(n(row, "eventId"));
             result.events.insert(event);
             let mut add = |id: i64| {
                 if id > 0 {
@@ -173,6 +175,31 @@ mod tests {
         window.items(&mut view["mstItem"], AT)?;
         Ok(view)
     }
+    #[test]
+    fn rerun_keeps_wire_group_and_checks_purchase_owner() -> Result<()> {
+        let m = fixture();
+        let mut view = m.clone();
+        view["mstShop"][0]["eventId"] = json!(81);
+        let mut counts = BTreeMap::from([("history:shop:81".to_owned(), 1)]);
+        let history = &m["_history"];
+        let project = |view: &mut Value, counts: &BTreeMap<String, i64>| {
+            ExchangeWindow::project(view, &m, history, &open_events(history, counts), AT)
+        };
+        project(&mut view, &counts)?;
+        assert_eq!(view["mstShop"][0]["closedAt"], OLD);
+        assert!(offer(&m, 7, AT, &counts).is_err());
+        counts.clear();
+        historical::activate(&history[0], &mut counts)?;
+        let window = project(&mut view, &counts)?;
+        window.events(&mut view["mstEvent"], AT)?;
+        let wire = &view["mstShop"][0];
+        assert_eq!(wire["eventId"], 81);
+        assert!(n(wire, "closedAt") > AT);
+        assert!(n(&view["mstEvent"][1], "finishedAt") > AT);
+        assert_eq!(offer(&m, 7, AT, &counts)?["eventId"], 80);
+        Ok(())
+    }
+
     #[test]
     fn archived_windows_are_scoped_to_admitted_offers() -> Result<()> {
         let mut m = fixture();

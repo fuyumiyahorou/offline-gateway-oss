@@ -1718,6 +1718,10 @@ fn historical_shop_wire_and_purchase_agree_on_expired_pack() -> Result<()> {
         );
     }
     let open = workshop::open_events(&history, &counts);
+    let display: BTreeMap<_, _> = rows(&shops, "mstShop")?
+        .iter()
+        .filter_map(|r| Some((r["id"].as_i64()?, r["eventId"].as_i64()?)))
+        .collect();
     let mut owners = BTreeMap::new();
     let mut item_ids = BTreeSet::new();
     for offer in rows_mut(&mut source, "mstShop")? {
@@ -1763,7 +1767,8 @@ fn historical_shop_wire_and_purchase_agree_on_expired_pack() -> Result<()> {
     for row in rows(&view, "mstShop")? {
         let id = row["id"].as_i64().context("id")?;
         if ids.contains(&id) {
-            assert_eq!(row["eventId"], owners[&id]);
+            assert_eq!(row["eventId"], display[&id]);
+            assert!(visible.contains(&display[&id]), "expired display for {id}");
             assert!(visible.contains(&owners[&id]), "expired event for {id}");
             assert!(row["closedAt"].as_i64().unwrap() > at);
             seen.insert(id);
