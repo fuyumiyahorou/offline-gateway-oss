@@ -100,7 +100,7 @@ def story(names):
     for floor in (3, 8):
         page(f"event-{floor}", "岔路 · " + ("镜湖" if floor == 3 else "暗流"),
              ["稳行 · 敌 HP -10%", "求援 · 2号位 " + names[7] + " / 1战",
-              "险路 · 敌 HP +15% / 胜后金" if floor == 3 else "险路 · 敌 HP +15% / 胜后强化"])
+              "险路 · 敌 HP +15% / 胜后金" if floor == 3 else "险路 · 敌 HP +15% / 强化牌"])
     for floor in (5, 11):
         page(f"camp-{floor}", f"第 {floor} 层 · 营地",
              ["余光 +1 或减伤", "训练 · 全队", "礼装 · 首席 NP 30% 或补给"],
