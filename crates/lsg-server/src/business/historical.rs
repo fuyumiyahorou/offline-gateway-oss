@@ -91,6 +91,81 @@ pub(super) fn admit(master: &Value, tables: &Value, q: i64, p: i64) -> Result<()
     Ok(())
 }
 
+// Flattened legacy decks omit the final break form on which the scripted
+// retreats depend. Keep only the required opponent on that single wave.
+// Move the already rolled chests, never reroll or fabricate a result.
+pub(super) fn project_defeat_objective(entry: &Value, battle: &mut Value) -> Result<()> {
+    let (npc, last, observer) = match (battle["questId"].as_i64(), battle["questPhase"].as_i64()) {
+        (Some(94088023), Some(2)) => (94088037, 94088085, 94088223),
+        (Some(94088809), Some(3)) => (94088888, 94088890, 94088895),
+        _ => return Ok(()),
+    };
+    let info = &mut battle["battleInfo"];
+    if training::list(info, "shiftDeck").next().is_some() {
+        return Ok(());
+    }
+    let stage = &entry["nice"]["stages"][0];
+    let Some(first) =
+        training::list(stage, "enemies").find(|e| e["npcId"] == npc && e["deck"] == "enemy")
+    else {
+        return Ok(());
+    };
+    if first["enemyScript"]["shift"] != json!([last])
+        || !training::list(stage, "enemies").any(|e| {
+            e["npcId"] == last
+                && e["deck"] == "shift"
+                && e["svt"]["id"] == first["svt"]["id"]
+                && training::list(e, "traits").any(|t| t["id"] == 6001)
+        })
+        || !training::list(info, "userSvt")
+            .any(|a| a["aiId"] == observer && a["enemyScript"]["kill"] == 1)
+    {
+        return Ok(());
+    }
+    let deck = &info["enemyDeck"][0];
+    let Some(id) = training::list(deck, "svts")
+        .find(|s| s["npcId"] == npc && s["enemyScript"].get("shift").is_none())
+        .and_then(|s| s["userSvtId"].as_i64())
+    else {
+        return Ok(());
+    };
+    if !training::list(info, "userSvt").any(|a| {
+        a["id"] == id
+            && a["svtId"] == first["svt"]["id"]
+            && a["aiId"] == first["ai"]["aiId"]
+            && a["enemyScript"].get("shift").is_none()
+    }) {
+        return Ok(());
+    }
+    let expected: &[i64] = if npc == 94088037 {
+        &[94088036]
+    } else {
+        &[94088891, 94088893]
+    };
+    if rows(info, "enemyDeck")?.len() != 1 || !rows(info, "callDeck")?.is_empty() {
+        return Ok(());
+    }
+    let slots = rows_mut(&mut info["enemyDeck"][0], "svts")?;
+    if slots.len() != expected.len() + 1
+        || slots[0]["userSvtId"] != id
+        || !slots[1..]
+            .iter()
+            .zip(expected)
+            .all(|(slot, n)| slot["npcId"] == *n && slot["enemyScript"]["kill"] == 1)
+    {
+        return Ok(());
+    }
+    let mut removed = BTreeSet::new();
+    let mut drops = Vec::new();
+    for slot in slots.drain(1..) {
+        removed.insert(slot["userSvtId"].as_i64().context("retreat actor")?);
+        drops.extend_from_slice(rows(&slot, "dropInfos")?);
+    }
+    rows_mut(&mut slots[0], "dropInfos")?.extend(drops);
+    rows_mut(info, "userSvt")?.retain(|a| !a["id"].as_i64().is_some_and(|i| removed.contains(&i)));
+    Ok(())
+}
+
 pub(super) fn token_amount(
     master: &Value,
     quest: i64,

@@ -592,7 +592,7 @@ impl Pack {
             let wars = pack.projected_table("mstWar")?;
             let quests = pack.projected_table("mstQuest")?;
             pack.readers = kaleidoscope::mount(&mut pack.native_rows, &a.gate, &wars, &quests)?;
-        } else if pack.dlc.is_some() || bundled {
+        } else if pack.assets.as_ref().is_some_and(|a| a.gate_art) {
             kaleidoscope::mount(
                 &mut pack.native_rows,
                 &Default::default(),
@@ -1407,6 +1407,16 @@ fn history_pool_runtime_sweep() -> Result<()> {
         let mut pools = vec![];
         catalog.mount_history(&c, &mut pools)?;
         mounted += usize::from(!pools.is_empty());
+        if f["id"] == 80442 {
+            let targets: BTreeSet<_> = catalog
+                .pools
+                .iter()
+                .filter(|pool| pools.contains(&pool.gacha_id))
+                .map(|pool| pool.pickup_target_svt_id)
+                .collect();
+            assert_eq!(targets, BTreeSet::from([704700, 2800100, 901700, 604700]));
+            assert_eq!(pools.len(), 4);
+        }
         let mut progress: Vec<_> = rows(f, "quests")?
             .iter()
             .map(|q| json!({"questId":q["id"],"clearNum":1}))

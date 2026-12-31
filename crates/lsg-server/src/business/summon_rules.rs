@@ -57,6 +57,46 @@ pub struct FriendProfile {
     pub active_svt4_ids: Vec<i64>,
     pub entries: Vec<FriendEntry>,
 }
+// Legacy event lists were truncated after one or two pickups. These are
+// reviewed target IDs, not banner IDs. Resolve against the current pack's
+// own one-target deck, retaining authored variants, weights and pity keys.
+fn history_targets(event: &str) -> &'static [i64] {
+    match event {
+        "80088" => &[700600, 602100, 702300],
+        "80294" | "80326" => &[103300, 2300400, 2500700],
+        "80363" => &[403800, 201100, 200200],
+        "80381" => &[404800, 204600, 2500200],
+        "80384" => &[2800300, 1001000, 704300, 901400],
+        "80400" => &[604600, 2501000, 204000, 504200, 404300],
+        "80422" => &[204700, 1100700, 305000, 201500],
+        "80439" => &[205000, 404300, 400200, 501900],
+        "80442" => &[704700, 2800100, 901700, 604700],
+        "80460" => &[701400, 100100],
+        "80480" => &[1001700, 501900, 204000],
+        "80558" => &[604700, 2301100, 205400, 106300],
+        "80559" => &[405700, 103700, 705000],
+        "80599" => &[505900, 303200, 2500200, 1001800, 703200],
+        "80604" => &[
+            106600, 2501000, 203100, 305400, 702000, 201100, 603600, 404300, 403700, 401200,
+            300400, 204600, 201500, 402900, 700700, 300800, 703200, 104200,
+        ],
+        "80606" => &[105300, 704000, 900600, 601800],
+        "80611" => &[103700, 500300, 2500400, 302400, 203200, 402700, 703600],
+        "80612" => &[
+            1002200, 306400, 104900, 403200, 302000, 400300, 102900, 701400, 2300600, 205300,
+            2500500, 2500600, 1001800,
+        ],
+        "80614" => &[
+            705300, 2301200, 2801000, 1102300, 405900, 1000900, 603100, 405500,
+        ],
+        "80627" => &[
+            705400, 205300, 600500, 2501100, 401800, 704000, 604900, 2500700, 306200, 600800,
+            604600, 1000800, 2501000,
+        ],
+        _ => &[],
+    }
+}
+
 impl Catalog {
     pub fn story_pool(&self, tables: &Value) -> Result<(Pool, Vec<i64>)> {
         use super::training::{list, n};
@@ -414,15 +454,37 @@ impl Catalog {
             if *value == 1
                 && let Some(ids) = self.event_pools.get(event)
             {
+                let mut assigned = BTreeSet::new();
                 for id in ids {
-                    ensure!(
-                        self.pools
-                            .iter()
-                            .any(|p| p.gacha_id == *id && p.pickup_target_svt_id > 0),
-                        "missing A2 pool"
-                    );
+                    let pool = self
+                        .pools
+                        .iter()
+                        .find(|p| p.gacha_id == *id && p.pickup_target_svt_id > 0)
+                        .context("missing A2 pool")?;
+                    assigned.insert(pool.pickup_target_svt_id);
                     if !active.contains(id) {
                         active.push(*id);
+                    }
+                }
+                let expected = history_targets(event);
+                // Only extend a matching legacy subset. Do not reinterpret
+                // unrelated custom bindings or revive a disabled event.
+                if assigned.is_empty() || !assigned.iter().all(|id| expected.contains(id)) {
+                    continue;
+                }
+                for target in expected {
+                    if !assigned.contains(target)
+                        && let Some(deck) = self.b_entries.iter().find(|e| e.target_id == *target)
+                        && !active.contains(&deck.gacha_id)
+                        && self.pools.iter().any(|p| {
+                            p.gacha_id == deck.gacha_id
+                                && p.pickup_target_svt_id == *target
+                                && p.cards.iter().any(|c| {
+                                    c.id == *target && c.category == "svt5" && c.weight > 0
+                                })
+                        })
+                    {
+                        active.push(deck.gacha_id);
                     }
                 }
             }
@@ -666,6 +728,40 @@ impl Pool {
 #[cfg(test)]
 mod projection_tests {
     use super::*;
+
+    #[test]
+    fn archived_pickups_follow_targets_without_overwriting_a_pack() -> Result<()> {
+        let targets = history_targets("80442");
+        assert_eq!(targets, &[704700, 2800100, 901700, 604700]);
+        let mut catalog: Catalog = serde_json::from_value(json!({
+            "format":"","master_sha256":"","definition_sha256":"","chapter_policy_sha256":"",
+            "b_entries":targets.iter().enumerate().map(|(i,t)|json!({"gacha_id":i+10,"target_id":t,"class_id":1})).collect::<Vec<_>>(),
+            "chapter_pools":{},"event_pools":{"80442":[10,11],"9":[12]},
+            "pools":targets.iter().enumerate().map(|(i,t)|json!({"gacha_id":i+10,"variant_key":"test",
+                "pickup_target_svt_id":t,"category_weights":{},"cards":[{"id":t,"category":"svt5","weight":1}]})).collect::<Vec<_>>()
+        }))?;
+        let mounted = |c: &Catalog, a, b| -> Result<Vec<i64>> {
+            let mut ids = vec![];
+            c.mount_history(
+                &BTreeMap::from([("history:a2:80442".into(), a), ("history:a2:9".into(), b)]),
+                &mut ids,
+            )?;
+            Ok(ids)
+        };
+        assert_eq!(mounted(&catalog, 1, 1)?, [10, 11, 12, 13]);
+        assert_eq!(mounted(&catalog, 0, 1)?, [12]);
+        assert!(mounted(&catalog, 0, 0)?.is_empty());
+        catalog
+            .event_pools
+            .insert("80442".into(), vec![10, 11, 13, 12]);
+        assert_eq!(mounted(&catalog, 1, 0)?, [10, 11, 13, 12]);
+        catalog.event_pools.insert("80442".into(), vec![10, 11]);
+        catalog.pools[2].cards.clear();
+        assert_eq!(mounted(&catalog, 1, 0)?, [10, 11, 13]);
+        catalog.pools[0].pickup_target_svt_id = 99;
+        assert_eq!(mounted(&catalog, 1, 0)?, [10, 11]);
+        Ok(())
+    }
 
     #[test]
     fn only_active_boosted_pickups_repeat() -> Result<()> {

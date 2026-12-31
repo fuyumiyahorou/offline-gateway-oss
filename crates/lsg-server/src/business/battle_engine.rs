@@ -3767,6 +3767,9 @@ impl Engine {
             chapter_scale::prepare(master, &mut battle)?;
             chapter_passives::prepare(master, tables, &mut battle, at)?;
         }
+        if kind == "history" {
+            historical::project_defeat_objective(entry, &mut battle)?;
+        }
         let difficulty = battle_display::difficulty(&mut battle, &self.difficulty)?;
         let (qp_bonus, sources) = battle_rewards::compiled_bound(
             master,
@@ -4137,6 +4140,59 @@ fn campaign_item_alias_never_stacks() -> Result<()> {
     assert_eq!(reward_items(7, one.clone())?, one);
     assert!(reward_items(8, one).is_err());
     assert!(reward_items(-1, vec![]).is_err());
+    Ok(())
+}
+
+#[cfg(all(test, feature = "runtime-audit"))]
+#[test]
+fn archived_defeat_objective_and_scripted_result() -> Result<()> {
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        rusqlite::Connection::open_with_flags(
+            std::env::var("GATE_AUDIT_DB")?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?,
+    ));
+    let mut master = json!({});
+    for key in ["mstAi", "mstAiField", "mstAiAct"] {
+        master[key] = pack::read(&db, "table", &key)?;
+    }
+    for (q, p) in [(94088023, 2), (94088809, 3)] {
+        let entry: Value = pack::read(&db, "battle_catalog_entries", &("history", q, p, 0))?;
+        let party = json!({"battleInfo":{"userSvt":[{"id":1,"individuality":[]}],
+            "myDeck":{"svts":[{"userSvtId":1,"uniqueId":1,"userSvtEquipIds":[]}]},
+            "shiftDeck":[],"callDeck":[],"raidInfo":null,"startRaidInfo":null,"superBossInfo":null}});
+        let mut battle =
+            battle_components::populate_ordinary(&party, &entry["definition"], &entry["quest"])?;
+        battle["battleInfo"]["enemyDeck"][0]["svts"][1]["dropInfos"] = json!([{"num":3}]);
+        let original = battle.clone();
+        let mut missing = entry.clone();
+        missing["nice"]["stages"][0]["enemies"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        historical::project_defeat_objective(&missing, &mut battle)?;
+        assert_eq!(battle, original);
+        historical::project_defeat_objective(&entry, &mut battle)?;
+        historical::project_defeat_objective(&entry, &mut battle)?;
+        let info = &battle["battleInfo"];
+        let boss = &info["enemyDeck"][0]["svts"][0]["userSvtId"];
+        assert_ne!(*boss, 1);
+        assert_eq!(
+            info["enemyDeck"][0]["svts"][0]["dropInfos"],
+            json!([{"num":3}])
+        );
+        assert_eq!(rows(&info["enemyDeck"][0], "svts")?.len(), 1);
+        assert_eq!(info["myDeck"], original["battleInfo"]["myDeck"]);
+        assert_eq!(rows(info, "userSvt")?.len(), 2);
+        assert_eq!(
+            boss,
+            &original["battleInfo"]["enemyDeck"][0]["svts"][0]["userSvtId"]
+        );
+        let mut report = json!({"battleResult":1,"winResult":2,"elapsedTurn":1,"reachedWave":1});
+        validate_win(&master, &entry, &battle, &report)?;
+        report["reachedWave"] = json!(2);
+        assert!(validate_win(&master, &entry, &battle, &report).is_err());
+    }
     Ok(())
 }
 
