@@ -180,7 +180,8 @@ ROOT = Path.cwd()
 SAMPLE = "config.example.toml"
 BINARY = "lsg-server.exe" if os.name == "nt" else "lsg-server"
 DOCUMENTS = [SAMPLE, "labels.example.json", "LICENSE", "COMPATIBILITY-AND-NON-AFFILIATION.md",
-             "BYO-SETUP.md", "BYO-SETUP.zh-CN.md", "docs/STORY-DLC-SPEC.md",
+             "BYO-SETUP.md", "BYO-SETUP.zh-CN.md", "docs/STORY-DLC-SPEC.md", "docs/CORRIDOR.md",
+             "scripts/corridor.py", "assets/corridor.png",
              "scripts/story_overlay.py", "scripts/story_sound.py", "scripts/story_images.py",
              "scripts/kaleidoscope.py", "scripts/gate_art.py", "assets/gate/sha256.json",
              "scripts/gate_texture.py", "assets/gate/menu.astc", "assets/gate/menu.json",
@@ -202,12 +203,14 @@ def source():
     hashes = json.loads(Path("assets/gate/sha256.json").read_bytes())
     require(set(hashes) == {Path(p).name for p in GATE} and all(
         sha(Path(p).read_bytes()) == hashes[Path(p).name] for p in GATE), "gate art digest mismatch")
+    require(sha(Path("assets/corridor.png").read_bytes()) ==
+            "315fdadec6a037a6210fe823ec8898e8dbe276a60d645e505efd62710dd81d01", "corridor banner digest mismatch")
     menu = json.loads(Path("assets/gate/menu.json").read_bytes())
     require(menu["originals"] == hashes and
             sha(Path("assets/gate/menu.astc").read_bytes()) == menu["sha256"], "stale gate texture")
     for path in paths:
         require(Path(path).is_file() and not Path(path).is_symlink()
-                and (path in GATE or path in {"assets/gate/menu.astc", "android/AndroidManifest.xml", "android/Main.java", "android/Host.java",
+                and (path in GATE or path in {"assets/corridor.png", "assets/gate/menu.astc", "android/AndroidManifest.xml", "android/Main.java", "android/Host.java",
                               "android/AssetSync.java", "android/Sync-Assets.cmd",
                               "scripts/hca/Encoder.csproj", "scripts/hca/Program.cs",
                               "crates/lsg-server/src/business/battle_runtime/phases.rules",
