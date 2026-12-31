@@ -797,7 +797,8 @@ async fn check_native_routes(media: bool, reader: bool) -> Result<()> {
             overlay.join("overlay.json"),
             serde_json::to_vec(&json!({
                 "index":digest(&base),"packs":{},"bundles":bundles,"gate_labels":labels,
-                "gate":{"1000301":[[1603000102,1800000]],"1008354":[[1694046901,1800001]],"19180001":[[94009601,1800002]]}
+                "gate":{"1000301":[[1603000102,1800000]],"1008354":[[1694046901,1800001]],"19180064":[[94009601,1800002],{"team":2,"variant":3,"script":1800004,"title":"Second team 3"}],
+                    "19180065":[[94009602,1800003],{"team":6,"variant":0,"script":1800005,"title":"Last team"}]}
             }))?,
         )?;
         c.business.story_assets = Some(overlay);
@@ -985,11 +986,12 @@ async fn exercise_reader(c: &Config, who: &Identity) -> Result<()> {
             json!([{"id":9999},{"id":999900,"parentWarId":9999},{"id":19000000,"parentWarId":9999},
             {"id":1000301,"name":"Russia","parentWarId":999900,"bannerId":301},
             {"id":1008354,"name":"Interlude","parentWarId":999900,"bannerId":8354},
-            {"id":19180001,"name":"Moon","parentWarId":19002015,"bannerId":19180001}]),
+            {"id":19180064,"name":"Race","parentWarId":19002017,"bannerId":19180064},
+             {"id":19180065,"name":"Escape","parentWarId":19002017,"bannerId":19180065}]),
         ),
         (
             "mstQuest",
-            json!([{"id":1603000102,"name":"Main"},{"id":1694046901,"name":"Snow"},{"id":94009601,"name":"Moon"}]),
+            json!([{"id":1603000102,"name":"Main"},{"id":1694046901,"name":"Snow"},{"id":94009601,"name":"Start"},{"id":94009602,"name":"Finish"}]),
         ),
     ] {
         let raw: Vec<u8> = db.query_row(
@@ -1056,7 +1058,17 @@ async fn exercise_reader(c: &Config, who: &Identity) -> Result<()> {
                     .any(|w| w["id"] == id && w["parentWarId"] == 17500000)
             );
         }
-        for (i, sid) in [1800000, 1800001, 1800002].into_iter().enumerate() {
+        for (script, title) in [(1800004, "Second team 3"), (1800005, "Last team")] {
+            assert!(
+                rows(&wire, "mstQuest")?
+                    .iter()
+                    .any(|r| r["scriptQuestId"] == script && r["name"] == title)
+            );
+        }
+        for (i, sid) in [1800000, 1800001, 1800002, 1800003, 1800004, 1800005]
+            .into_iter()
+            .enumerate()
+        {
             let q = 1750000000 + i as i64;
             assert!(rows(&wire, "mstQuest")?.iter().any(|r| r["id"] == q
                 && r["scriptQuestId"] == sid

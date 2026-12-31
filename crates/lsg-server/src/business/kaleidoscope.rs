@@ -1,7 +1,18 @@
 //! Display-only catalogue. No save model, battle engine or reward dispatcher.
 use super::*;
 
-pub(crate) type Chapters = BTreeMap<i64, Vec<(i64, i64)>>;
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum Section {
+    Quest(i64, i64),
+    Race {
+        team: u8,
+        variant: u8,
+        script: i64,
+        title: String,
+    },
+}
+pub(crate) type Chapters = BTreeMap<i64, Vec<Section>>;
 const ROOT: i64 = 17_500_000;
 const REPLAY: i64 = 999900;
 const HISTORY: i64 = 19000000;
@@ -55,6 +66,14 @@ pub(super) fn mount(
     menu(out, ROOT + 3, ROOT, "Main Story", ROOT + 3, 300);
     menu(out, ROOT + 4, ROOT, "Event Stories", ROOT + 4, 200);
     let mut categories = BTreeSet::new();
+    // Append new projection IDs after all legacy rows, regardless of display order.
+    let mut next_result = FIRST
+        + chapters
+            .values()
+            .flatten()
+            .filter(|row| matches!(row, Section::Quest(..)))
+            .count() as i64;
+    let mut results = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for (i, (&source, sections)) in chapters.iter().enumerate() {
         let w = wars.get(&source).context("unknown story chapter")?;
@@ -115,19 +134,46 @@ pub(super) fn mount(
             "flag":0,"imageId":0,"imageOfsX":0,"imageOfsY":0,"joinSpotIds":[],"nameOfsX":0,
             "nameOfsY":0,"nextOfsX":0,"nextOfsY":0,"questOfsX":0,"questOfsY":0,"script":{},"x":0,"y":0
         }));
-        for (order, &(src, script)) in sections.iter().enumerate() {
-            let q = FIRST + seen.len() as i64;
+        for (order, section) in sections.iter().enumerate() {
+            let (q, script, label) = match section {
+                Section::Quest(src, script) => {
+                    let q = FIRST + seen.len() as i64;
+                    ensure!(seen.insert(*src), "duplicate story quest");
+                    let source_row = quests.get(src).context("missing story quest")?;
+                    let label = quests
+                        .get(&source_row["scriptQuestId"].as_i64().unwrap_or(0))
+                        .filter(|_| parent == REPLAY)
+                        .unwrap_or(source_row);
+                    (q, *script, label["name"].clone())
+                }
+                Section::Race {
+                    team,
+                    variant,
+                    script,
+                    title,
+                } => {
+                    ensure!(
+                        matches!(source, 19180064 | 19180065)
+                            && parent == 19002017
+                            && (1..=6).contains(team)
+                            && *variant <= 3
+                            && !title.trim().is_empty()
+                            && title.chars().count() <= 64
+                            && !title.contains(['<', '>', '\n', '\r'])
+                            && results.insert((source, *team, *variant)),
+                        "invalid race result"
+                    );
+                    let q = next_result;
+                    next_result += 1;
+                    (q, *script, json!(title))
+                }
+            };
             ensure!(
-                q < LIMIT && seen.insert(src) && (1800000..1900000).contains(&script),
+                q < LIMIT && (1800000..1900000).contains(&script),
                 "invalid story section"
             );
-            let source_row = quests.get(&src).context("missing story quest")?;
-            let label = quests
-                .get(&source_row["scriptQuestId"].as_i64().unwrap_or(0))
-                .filter(|_| parent == REPLAY)
-                .unwrap_or(source_row);
             out["mstQuest"].as_array_mut().unwrap().push(json!({
-                "id":q,"spotId":spot,"name":label["name"],"type":5,"flag":2,"priority":999999-order as i64,
+                "id":q,"spotId":spot,"name":label,"type":5,"flag":2,"priority":999999-order as i64,
                 "actConsume":0,"afterActionVals":[],"afterClear":3,"bannerId":0,"bannerType":0,
                 "beforeActionVals":[],"chaldeaGateCategory":1,"chapterId":0,"chapterSubId":0,
                 "chapterSubStr":"","charaIconId":0,"closedAt":2147483647,"consumeType":1,"displayHours":0,
@@ -139,7 +185,7 @@ pub(super) fn mount(
                 "individuality":[],"isNpcOnly":false,"playerExp":0,"questSelect":null,"script":{}}));
         }
     }
-    Ok(seen.len())
+    Ok(seen.len() + results.len())
 }
 
 pub(super) fn migrate(table: &str, base: &mut [Value], added: &Value, art: bool) -> Result<()> {
@@ -236,9 +282,9 @@ mod tests {
  {"id":1008354,"parentWarId":999900,"bannerId":8354,"name":"Main Interlude"},
  {"id":19180001,"parentWarId":19002015,"bannerId":19180001,"name":"Moon"}]);
         let chapters = Chapters::from([
-            (1000301, vec![(1603000102, 1800000)]),
-            (1008354, vec![(1694046901, 1800001)]),
-            (19180001, vec![(94009601, 1800002)]),
+            (1000301, vec![Section::Quest(1603000102, 1800000)]),
+            (1008354, vec![Section::Quest(1694046901, 1800001)]),
+            (19180001, vec![Section::Quest(94009601, 1800002)]),
         ]);
         let quests = json!([{"id":1603000102,"name":"Russia"},{"id":1694046901,"name":"Snow"},{"id":94009601,"name":"Moon"}]);
         let count = mount(&mut menu, &chapters, &wars, &quests)?;

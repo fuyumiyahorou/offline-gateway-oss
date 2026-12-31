@@ -626,3 +626,16 @@ and script bases 1800000 through 1899999. Reader IDs have no persisted
 meaning. Every section starts at phase one. The gateway only accepts
 authenticated scenario requests and returns no progression or reward
 updates. The existing replay and historical entries retain their IDs.
+
+For events 80064 and 80065 the reader also consumes the local
+`mstEventScript` result table. The four rounds reference the same ordered
+six team scripts per event. The compiler checks this layout before
+specializing the original rank and random voice branches. Each team gets
+three first-place readings and one other-place presentation. This does
+not simulate rankings, write event flags, or synthesize missing dialogue.
+
+Existing `[quest, script]` pairs remain valid. A result entry is an object
+with `team` (1–6), `variant` (0 for other places, 1–3 for first place),
+`script` (reserved script base) and `title` (local display name).
+Result IDs follow all ordinary readings. Rebuild the private overlay and
+use the updated gateway together when enabling these entries.
