@@ -590,6 +590,20 @@ The checker also rejects excessive plateaus even after monitoring gain.
 
 ## Kaleidoscope Gate
 
+When both original menus are present, the gateway groups them without
+a reader. The terminal reuses the replay sprite if no art is available.
+For a standalone atlas, run `python scripts/story_overlay.py gate-art --gate-only`
+and put the resulting directory next to the configured asset index.
+Automatic detection requires historical events and no explicit story assets.
+When editing original artwork, maintainers regenerate the two stacked ASTC
+6x6 planes and layout with `python scripts/gate_texture.py` (Pillow and
+astc-encoder-py). Pack builders use the prepared planes directly with a
+2048-wide source atlas. In this mode
+the provider only needs index(), bundles() with Banner/DownloadBanner,
+open(), pages(), reader() and pack(). The gateway accepts only
+the atlas replacement with a matching base index and no additional media.
+Use the full builder instead for chapters or native packs.
+
 Generate the private reader overlay on the build host. Use the same runtime
 master, language, script inventory, and base index as the gateway. Install
 Pillow and msgpack alongside the operator's existing resource provider.

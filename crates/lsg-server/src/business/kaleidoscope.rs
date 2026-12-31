@@ -34,6 +34,36 @@ fn menu(rows: &mut Value, id: i64, parent: i64, title: &str, banner: i64, priori
         "headerImageId":0,"mapImageH":0,"mapImageW":0,"mapImageId":0,"script":{}}));
 }
 
+/// Only the two navigation tables change. Older atlases have a terminal
+/// sprite for replay but no sprite for ROOT. Keep both child banners intact.
+pub(super) fn mount_archive(out: &mut Value, wars: &Value, art: bool) -> Result<()> {
+    let wars = wars.as_array().context("source wars")?;
+    let child = |id: i64| {
+        wars.iter()
+            .find(|w| w["id"] == id && w["parentWarId"] == 9999)
+    };
+    let (Some(replay), Some(history)) = (child(REPLAY), child(HISTORY)) else {
+        return Ok(());
+    };
+    if wars.iter().any(|w| w["id"] == ROOT) {
+        return Ok(());
+    }
+    let banner = if art {
+        ROOT
+    } else {
+        let valid = |w: &Value| w["bannerId"].as_i64().filter(|id| *id > 0);
+        let (Some(id), Some(_)) = (valid(replay), valid(history)) else {
+            return Ok(());
+        };
+        id
+    };
+    if out.is_null() {
+        *out = json!({"mstWar":[],"mstMap":[]});
+    }
+    menu(out, ROOT, 0, "Kaleidoscope Gate", banner, 4999);
+    Ok(())
+}
+
 pub(super) fn mount(
     out: &mut Value,
     chapters: &Chapters,
@@ -193,17 +223,18 @@ pub(super) fn migrate(table: &str, base: &mut [Value], added: &Value, art: bool)
         return Ok(());
     }
     let mut ids: BTreeSet<_> = base.iter().filter_map(|r| r["id"].as_i64()).collect();
-    for r in added.as_array().context("overlay rows")? {
+    let additions = added.as_array().context("overlay rows")?;
+    for r in additions {
         ensure!(
             ids.insert(r["id"].as_i64().context("overlay id")?),
             "duplicate {table} ID"
         );
     }
-    if table == "mstWar" && ids.contains(&ROOT) {
+    if table == "mstWar" && additions.iter().any(|w| w["id"] == ROOT) {
         for row in base {
             // The remaining legacy shortcuts belong to dated events. Keep
             // their own war IDs, releases, maps and progress intact.
-            if row["parentWarId"] == 9999 {
+            if art && row["parentWarId"] == 9999 {
                 let year = match row["id"].as_i64() {
                     Some(8348) => 2017,
                     Some(8349) => 2019,
@@ -224,9 +255,9 @@ pub(super) fn migrate(table: &str, base: &mut [Value], added: &Value, art: bool)
             };
             row["parentWarId"] = json!(ROOT);
             row["priority"] = json!(priority);
-            row["name"] = json!(name);
-            row["longName"] = json!(name);
             if art {
+                row["name"] = json!(name);
+                row["longName"] = json!(name);
                 row["bannerId"] = json!(ROOT + offset);
             }
         }
@@ -319,6 +350,31 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn archive_without_reader_keeps_native_children_and_has_no_read_routes() -> Result<()> {
+        for art in [false, true] {
+            let mut base = [
+                json!({"id":REPLAY,"parentWarId":9999,"bannerId":42}),
+                json!({"id":HISTORY,"parentWarId":9999,"bannerId":43}),
+                json!({"id":1000301,"parentWarId":REPLAY}),
+            ];
+            let mut add = Value::Null;
+            mount_archive(&mut add, &json!(&base[..1]), art)?;
+            assert!(add.is_null());
+            mount_archive(&mut add, &json!(base), art)?;
+            assert_eq!(rows(&add, "mstWar")?.len(), 1);
+            assert_eq!(add["mstWar"][0]["bannerId"], if art { ROOT } else { 42 });
+            assert_eq!(add["mstMap"][0]["warId"], ROOT);
+            assert!(add.get("mstQuest").is_none() && !owns(FIRST, 0));
+            migrate("mstWar", &mut base, &add["mstWar"], art)?;
+            assert!(base[..2].iter().all(|w| w["parentWarId"] == ROOT));
+            assert_eq!(base[0]["bannerId"], if art { ROOT + 1 } else { 42 });
+            assert_eq!(base[1]["bannerId"], if art { ROOT + 2 } else { 43 });
+            assert_eq!(base[2]["parentWarId"], REPLAY);
+        }
         Ok(())
     }
 

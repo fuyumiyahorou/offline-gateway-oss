@@ -39,8 +39,7 @@ def native_audio_paths(index, decode):
     return names
 
 
-def atlas(codec, payload, tiles):
-    from PIL import Image
+def atlas(codec, payload, tiles, *, prepared=None):
     env = codec.open("Banner/DownloadBanner", payload)
     pages = list(codec.pages(env))
     # Replace only owned names, even when a prior year tile lives on an earlier page.
@@ -62,10 +61,18 @@ def atlas(codec, payload, tiles):
     require(columns > 0, "narrow atlas")
     delta = 144 * ((len(tiles) + columns - 1) // columns)
     require(height + delta <= 8192, "atlas capacity exceeded")
-    canvas = Image.new("RGBA", (width, delta))
+    if prepared:
+        manifest, planes = prepared
+        require((width, delta) == (manifest["width"], manifest["height"]), "expected a 2048-wide atlas")
+    else:
+        from PIL import Image
+        canvas = Image.new("RGBA", (width, delta))
     for i, (war, tile) in enumerate(sorted(tiles.items())):
-        x, y = 6 + i % columns * 462, 5 + i // columns * 144
-        canvas.paste(tile, (x, y))
+        if prepared:
+            x, y = manifest["slots"][str(war)]
+        else:
+            x, y = 6 + i % columns * 462, 5 + i // columns * 144
+            canvas.paste(tile, (x, y))
         for stem in ("questboard_cap", "chaldea_category_"):
             name = stem + str(war)
             require(name not in names, "duplicate sprite " + name)
@@ -76,11 +83,13 @@ def atlas(codec, payload, tiles):
     resource, = [s for s in env.file.files if s.endswith(".resS")]
     original = env.file.files[resource]
     stream = bytearray(original.bytes)
-    for tex, plane in zip(textures, (canvas.convert("RGB"), canvas.getchannel("A"))):
+    if not prepared:
+        planes = [codec.compress(plane.convert("RGBA"), 6, 90, 8)
+                  for plane in (canvas.convert("RGB"), canvas.getchannel("A"))]
+    for tex, blocks in zip(textures, planes):
         require((tex.m_TextureFormat, tex.m_Width, tex.m_Height) == (50, width, height),
                 "unsupported atlas texture")
         ref = tex.m_StreamData
-        blocks = codec.compress(plane.convert("RGBA"), 6, 90, 8)
         blocks += stream[ref.offset:ref.offset+ref.size]
         ref.offset = len(stream)
         tex.m_Height += delta
@@ -144,12 +153,23 @@ def scripts(codec, base, additions):
 
 def build(codec, output, packs, banners, *, experimental_audio=False,
           hca_key_file=None, audio_codec="hca", acb_volume=1.0, bgm_gain_db=0.0,
-          voice_template_count=None, gate_master=None, gate_font=None, gate_labels=None):
+          voice_template_count=None, gate_master=None, gate_font=None, gate_labels=None,
+          gate_only=False):
+    if gate_only:
+        require(not (packs or banners or gate_master or gate_font or gate_labels or experimental_audio),
+                "--gate-only cannot include chapters, packs or media")
     from story_sound import input_level
     input_level(1.0, bgm_gain_db)
     require(bgm_gain_db == 0 or audio_codec == "hca", "BGM attenuation requires HCA")
-    from PIL import Image
-    tiles, additions, pins = originals(), {}, {}
+    if gate_only:
+        from gate_texture import load
+        prepared = load()
+        tiles = dict.fromkeys(IDS)
+    else:
+        from PIL import Image
+        tiles = originals()
+        prepared = None
+    additions, pins = {}, {}
     images, routes, sounds, voice_banks = {}, {}, {}, {}
     for root in packs:
         manifest = json.loads((root/"dlc.json").read_bytes())
@@ -227,7 +247,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                 "gate collision")
         tiles.update(art)
         additions.update(scripts_by_id)
-    require(additions and tiles and banners.keys() <= pins.keys(), "check pack selection")
+    require((gate_only or additions) and tiles and banners.keys() <= pins.keys(), "check pack selection")
     require(not (sounds or voice_banks) or experimental_audio,
             "external audio is opt-in; use --experimental-audio for an isolated overlay")
     index = codec.index()
@@ -238,9 +258,9 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
             require(path not in native and codec.name_hash(path) not in native_hashes,
                     "native audio collision: " + path)
     base = codec.bundles()
-    result = scripts(codec, base, additions)
+    result = {} if gate_only else scripts(codec, base, additions)
     banner = "Banner/DownloadBanner"
-    result[banner] = atlas(codec, base[banner], tiles)
+    result[banner] = atlas(codec, base[banner], tiles, prepared=prepared)
     if sounds or voice_banks:
         from story_sound import load_hca_key, pack, pack_voices
         if audio_codec not in ("hca", "adx") or (audio_codec == "adx" and hca_key_file):
@@ -298,6 +318,8 @@ if __name__ == "__main__":
                         help="external HCA music attenuation in dB, -96 to 0 (default 0)")
     parser.add_argument("--voice-template-count", type=int,
                         help="pad scene voice banks to this provider template row count")
+    parser.add_argument("--gate-only", action="store_true",
+                        help="build just the menu atlas without a reader or DLC")
     parser.add_argument("--gate-master", type=Path)
     parser.add_argument("--gate-font", type=Path)
     parser.add_argument("--gate-labels", type=Path)
@@ -309,5 +331,5 @@ if __name__ == "__main__":
           experimental_audio=args.experimental_audio, hca_key_file=args.hca_key_file,
           audio_codec=args.audio_codec, acb_volume=args.acb_volume, bgm_gain_db=args.bgm_gain_db,
           voice_template_count=args.voice_template_count,
-          gate_master=args.gate_master, gate_font=args.gate_font,
+          gate_only=args.gate_only, gate_master=args.gate_master, gate_font=args.gate_font,
           gate_labels=json.loads(args.gate_labels.read_bytes()) if args.gate_labels else None)

@@ -12,6 +12,21 @@ import story_overlay
 
 
 class GateTests(unittest.TestCase):
+    def test_gate_only_needs_no_script_inputs(self):
+        codec = NS(index=lambda: b"index", bundles=lambda: {"Banner/DownloadBanner": b"base"})
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "story_overlay.atlas", return_value=b"art"), patch(
+                "story_overlay.scripts", side_effect=AssertionError("unexpected AVG access")):
+            dest = Path(tmp) / "menu"
+            story_overlay.build(codec, dest, [], {}, gate_only=True)
+            manifest = json.loads((dest / "overlay.json").read_bytes())
+            self.assertEqual(manifest["bundles"], {"Banner/DownloadBanner": story_overlay.digest(b"art")})
+            self.assertTrue(manifest["gate_art"])
+            self.assertNotIn("gate", manifest)
+            self.assertFalse(manifest["packs"] or manifest["additions"])
+            with self.assertRaises(ValueError):
+                story_overlay.build(codec, dest, [], {}, gate_only=True, gate_master=Path(tmp))
+
     def test_mixed_order(self):
         wars = [{"id": 1000301, "parentWarId": 999900},
                 {"id": 1100301, "parentWarId": 1000301},

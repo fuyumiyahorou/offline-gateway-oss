@@ -80,6 +80,12 @@ try {
         }
         Copy-Item -LiteralPath "$gate/$file" -Destination assets/gate
     }
+    $menu = Get-Content "$gate/menu.json" -Raw | ConvertFrom-Json
+    if ((Get-FileHash "$gate/menu.astc").Hash -ne $menu.sha256) { throw "Gate texture mismatch" }
+    foreach ($file in $hashes.PSObject.Properties.Name) {
+        if ($menu.originals.$file -ne $hashes.$file) { throw "Stale gate texture" }
+    }
+    Copy-Item "$gate/menu.astc", "$gate/menu.json", "$gate/sha256.json" -Destination assets/gate
     Invoke-Checked jar u0f base.apk assets/gate
     if ($AssetManifest) {
         Copy-Item -LiteralPath $AssetManifest -Destination assets\asset-sync.tsv

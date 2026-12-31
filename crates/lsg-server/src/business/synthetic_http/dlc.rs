@@ -792,6 +792,22 @@ async fn check_native_routes(media: bool, reader: bool) -> Result<()> {
         lsg_crypto_codec::encode_index(&format!("~{}\n{body}", crc32fast::hash(body.as_bytes())))?;
     fs::write(&c.assets.index, &base)?;
     if reader {
+        let path = overlay.join("overlay.json");
+        let mut art = json!({
+            "index":digest(&base),"packs":{},"gate_art":true,
+            "bundles":{"Banner/DownloadBanner":bundles["Banner/DownloadBanner"]}
+        });
+        c.business.story_assets = Some(overlay.clone());
+        fs::write(&path, serde_json::to_vec(&art)?)?;
+        let assets = crate::dlc_assets::Assets::load(&c, None)?.context("missing menu atlas")?;
+        assert!(assets.gate_art && assets.gate.is_empty());
+        art["bundles"] = bundles.clone();
+        fs::write(&path, serde_json::to_vec(&art)?)?;
+        assert!(crate::dlc_assets::Assets::load(&c, None).is_err());
+        art["packs"] = json!({"disabled":"old"});
+        fs::write(&path, serde_json::to_vec(&art)?)?;
+        assert!(crate::dlc_assets::Assets::load(&c, None)?.is_none());
+
         let labels: Vec<_> = (0..24).map(|i| format!("Reader {i}")).collect();
         fs::write(
             overlay.join("overlay.json"),

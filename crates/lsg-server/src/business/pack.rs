@@ -592,7 +592,15 @@ impl Pack {
             let wars = pack.projected_table("mstWar")?;
             let quests = pack.projected_table("mstQuest")?;
             pack.readers = kaleidoscope::mount(&mut pack.native_rows, &a.gate, &wars, &quests)?;
-        } else if pack.assets.as_ref().is_some_and(|a| a.gate_art) {
+        } else if bundled
+            && pack.dlc.is_none()
+            && pack.tables.iter().any(|t| t == "mstWar")
+            && pack.tables.iter().any(|t| t == "mstMap")
+        {
+            let wars = pack.projected_table("mstWar")?;
+            let art = pack.assets.as_ref().is_some_and(|a| a.gate_art);
+            kaleidoscope::mount_archive(&mut pack.native_rows, &wars, art)?;
+        } else if pack.dlc.is_some() && pack.assets.as_ref().is_some_and(|a| a.gate_art) {
             kaleidoscope::mount(
                 &mut pack.native_rows,
                 &Default::default(),

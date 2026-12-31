@@ -1,2 +1,3 @@
 * text=auto eol=lf
 assets/gate/*.png binary
+assets/gate/*.astc binary

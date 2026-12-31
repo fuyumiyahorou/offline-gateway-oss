@@ -32,17 +32,34 @@ fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 impl Assets {
+    pub fn has_menu(c: &Config) -> bool {
+        c.business.historical_events
+            && c.assets
+                .index
+                .parent()
+                .is_some_and(|p| p.join("gate-art/overlay.json").is_file())
+    }
+
     pub fn load(c: &Config, lib: Option<&story_dlc::Library>) -> Result<Option<Arc<Self>>> {
         let packs = lib.map(|l| l.native_packs()).unwrap_or_default();
-        if packs.is_empty() && c.business.story_assets.is_none() {
-            return Ok(None);
-        }
-        let root = c
-            .business
-            .story_assets
-            .as_ref()
-            .context("native packs require story_assets")?
-            .canonicalize()?;
+        let auto = c.business.story_assets.is_none();
+        let root = if let Some(root) = &c.business.story_assets {
+            root.canonicalize()?
+        } else {
+            ensure!(packs.is_empty(), "native packs require story_assets");
+            if !Self::has_menu(c) {
+                return Ok(None);
+            }
+            let parent = c
+                .assets
+                .index
+                .parent()
+                .context("asset directory")?
+                .canonicalize()?;
+            let root = parent.join("gate-art").canonicalize()?;
+            ensure!(root.starts_with(parent), "menu outside asset directory");
+            root
+        };
         let read = |name: &str| -> Result<Vec<u8>> {
             let file = root.join(name).canonicalize()?;
             ensure!(file.starts_with(&root), "overlay escaped root");
@@ -50,8 +67,24 @@ impl Assets {
         };
         let raw = read("overlay.json")?;
         let overlay: Overlay = serde_json::from_slice(&raw)?;
-        if packs.is_empty() && overlay.gate.is_empty() {
-            return Ok(None);
+        let art_only = packs.is_empty() && overlay.gate.is_empty();
+        if auto {
+            ensure!(
+                art_only && overlay.gate_art && overlay.packs.is_empty(),
+                "expected menu-only overlay"
+            );
+        }
+        if art_only {
+            if !overlay.gate_art || !overlay.packs.is_empty() {
+                return Ok(None);
+            }
+            ensure!(
+                overlay.bundles.len() == 1
+                    && overlay.bundles.contains_key("Banner/DownloadBanner")
+                    && overlay.additions.is_empty()
+                    && overlay.gate_labels.is_empty(),
+                "gate-only overlay must contain exactly the banner atlas"
+            );
         }
         ensure!(
             overlay.gate.is_empty()
@@ -77,11 +110,13 @@ impl Assets {
         for key in overlay.additions.keys() {
             ensure!(pending.contains_key(key), "missing media digest {key}");
         }
-        for required in [
+        let required_bundles = [
             "Banner/DownloadBanner",
             "ScriptActionEncrypt/01",
             "ScriptActionEncrypt/ScriptFileList",
-        ] {
+        ];
+        let count = if art_only { 1 } else { required_bundles.len() };
+        for &required in &required_bundles[..count] {
             ensure!(
                 pending.contains_key(required),
                 "missing native bundle {required}"

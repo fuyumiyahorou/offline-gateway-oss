@@ -2342,7 +2342,7 @@ impl Gateway {
             .story_engine
             .as_ref()
             .and_then(story_engine::Engine::client_projection);
-        let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"kaleidoscope-v4","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
+        let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"kaleidoscope-v5","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
         std::fs::create_dir_all(&self.config.runtime.cache)?;
         let mut db = Connection::open(self.config.runtime.cache.join("versions.sqlite"))?;
         if let Some(data) = self.pack.as_ref().and_then(|p| p.history.as_ref()) {

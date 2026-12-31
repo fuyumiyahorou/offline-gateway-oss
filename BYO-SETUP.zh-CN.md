@@ -316,7 +316,23 @@ story_assets = "dlc/example/native"
 2. 如果只有横幅空白，请使用与当前版本配套的本地资源包。横幅图片、资源清单和路由索引必须配套更新。单独更换程序无法补齐图片。重启服务并完全退出后重开客户端，无需删除存档。
 3. 部分章节使用列表，部分章节需要先编队或完成前置关卡。不要用重置按钮排查显示问题，它会重置本章重玩进度。
 
-### 仅供制作本地资源包时使用
+### 万华镜之门
+
+**玩家**　同时包含主线重玩和历史活动的兼容包会自动合并这两个入口。无需安装 Python、挂载剧情 DLC 或填写 `story_assets`。完整导入配套数据包，重启网关和游戏，按提示更新本地图集。终端会显示“万华镜之门”。如果旧包没有配套图集，点原来的主线重玩横幅进入统一目录。只换 APK 不会生成图集。两种模式都不会开启剧情阅读。
+
+**数据包制作者**　用与当前配置匹配的本地图集提供器，在解压后的 Windows 目录运行 `python scripts/story_overlay.py gate-art --gate-only`。将整个 `gate-art` 目录放到该配置 `[assets].index` 指向的 `AssetStorage.txt` 旁，随本地数据一起导入。示例目录如下。
+
+```text
+offline_boosted/
+  AssetStorage.txt
+  gate-art/
+    overlay.json
+    Banner_DownloadBanner.unity3d
+```
+
+每套基础索引需单独生成。基础索引变更后请重新制作，摘要不匹配时网关会拒绝加载。此模式只用基础图集、索引和已预处理的原创纹理，不要求 AVG 脚本、主表或现场压缩。生成物包含自备资源，请勿上传公开仓或 Release。显式配置的 `story_assets` 优先，使用 reader 或剧情 DLC 的用户请保留完整覆盖层。
+
+### 生成含剧情阅读的本地资源包
 
 Windows ZIP 自带 30 张原创 PNG，位于 `assets/gate`。需自备 `story_resource_provider`、Pillow 10.1+ 和 msgpack。
 

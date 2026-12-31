@@ -129,6 +129,18 @@ Back up saves and assets, update the stopped gateway, then log in and return hom
 
 Blank banners require a matching local atlas, storage manifest and route index. Restart the gateway and client after updating them. The executable contains no artwork.
 
+Packs with both replay and event history group them under one terminal
+entry without a reader or DLC. Import the complete matching pack and restart
+both apps. With the optional artwork you will see Kaleidoscope Gate. Older
+packs reuse the replay banner. Neither mode adds story chapters.
+
+Pack authors can run `python scripts/story_overlay.py gate-art --gate-only`
+with their own local atlas provider and the prepared menu textures. Put the
+resulting `gate-art` directory beside the configured `AssetStorage.txt` and
+include both in the local import. No player configuration or AVG scripts
+are needed. Rebuild for each base index. Explicit `business.story_assets`
+takes priority. Keep private overlays out of public releases.
+
 The Windows archive includes 30 original banners under `assets/gate`. With your
 own compatible resource provider, Pillow 10.1+ and msgpack, run
 `python scripts/story_overlay.py reader --gate-master runtime_master.sqlite`

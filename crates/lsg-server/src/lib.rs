@@ -241,9 +241,14 @@ pub fn router_shared(
     }
     if config.business.enabled {
         let gateway = match gateway {
-            None if !config.business.story_mounts.is_empty() => Some(Arc::new(
-                std::sync::Mutex::new(business::Gateway::load(config)?),
-            )),
+            None if dlc_assets::Assets::has_menu(config)
+                || config.business.story_assets.is_some()
+                || !config.business.story_mounts.is_empty() =>
+            {
+                Some(Arc::new(std::sync::Mutex::new(business::Gateway::load(
+                    config,
+                )?)))
+            }
             other => other,
         };
         if let Some(g) = &gateway
