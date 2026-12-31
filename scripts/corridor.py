@@ -37,6 +37,11 @@ def party(team, size, swap, rank, ce, boost, aid=False):
     return result
 
 
+def display_name(name):
+    short = name.partition("·")[0]
+    return (name if len(short) < 2 else short)[:8]
+
+
 def story(names):
     pages = []
 
@@ -138,7 +143,7 @@ def main():
     db = sqlite3.connect(args.master.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
     data = b"".join(row[0] for row in db.execute(
         "select data from canonical where name='mstSvt' order by part"))
-    names = {v["id"] // 100000: v["name"].split("·")[0][:8]
+    names = {v["id"] // 100000: display_name(v["name"])
              for v in msgpack.unpackb(data, strict_map_key=False)
              if v["id"] in {i*100000+100 for i in range(1, 8)}}
     db.close()

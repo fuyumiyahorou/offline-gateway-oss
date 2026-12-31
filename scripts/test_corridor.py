@@ -1,9 +1,13 @@
 import itertools
 import unittest
-from corridor import POOLS, party, story
+from corridor import POOLS, display_name, party, story
 
 
 class CorridorTests(unittest.TestCase):
+    def test_short_prefix_preserves_identity(self):
+        self.assertEqual(display_name("A·Beta"), "A·Beta")
+        self.assertEqual(display_name("Alpha·Beta"), "Alpha")
+
     def test_all_shells_are_locked_and_disjoint(self):
         pack = story({i: f"Actor {i}" for i in range(1, 8)})
         ids = {pack["war_id"]}
