@@ -2,6 +2,28 @@
 use super::*;
 pub const WAR: u32 = 1_855_000_000;
 const ID: &str = "nameless-corridor";
+const TRIOS: [[u8; 3]; 20] = [
+    [1, 2, 3],
+    [2, 3, 5],
+    [3, 1, 4],
+    [1, 2, 4],
+    [1, 2, 5],
+    [1, 2, 6],
+    [1, 3, 5],
+    [1, 3, 6],
+    [1, 4, 5],
+    [1, 4, 6],
+    [1, 5, 6],
+    [2, 3, 4],
+    [2, 3, 6],
+    [2, 4, 5],
+    [2, 4, 6],
+    [2, 5, 6],
+    [3, 4, 5],
+    [3, 4, 6],
+    [3, 5, 6],
+    [4, 5, 6],
+];
 const RELICS: [[u32; 3]; 5] = [
     [991376, 990367, 992381],
     [990417, 994401, 5135001],
@@ -22,7 +44,8 @@ struct Run {
     swap: bool,
     rank: u8,
     ce: bool,
-    boost: bool,
+    #[serde(default)]
+    boosted: u8,
     mask: u8,
     reward: bool,
     route: u8,
@@ -98,6 +121,15 @@ impl Run {
                 .collect(),
         }
     }
+    fn trio(&self) -> [u8; 3] {
+        TRIOS[usize::from(self.team)]
+    }
+    fn recruit(&self) -> u8 {
+        (1..=6)
+            .filter(|v| !self.trio().contains(v))
+            .nth(usize::from(self.floor % 3))
+            .unwrap()
+    }
     fn fight(&self) -> String {
         format!(
             "{}-{}-{}-{}-{}-{}-{}",
@@ -113,7 +145,7 @@ impl Run {
             self.swap as u8,
             self.rank,
             self.ce as u8,
-            self.boost as u8
+            self.boosted
         )
     }
     fn active(&self) -> Vec<String> {
@@ -242,6 +274,19 @@ impl Run {
                     self.page = "end".into()
                 }
             }
+            _ if id.starts_with("replace-") => {
+                let mut members = self.trio();
+                let slot = usize::from(if self.swap { 2 - i } else { i });
+                if members[slot] == self.boosted {
+                    self.boosted = 0;
+                }
+                members[slot] = self.recruit();
+                self.team = TRIOS
+                    .iter()
+                    .position(|t| members.iter().all(|m| t.contains(m)))
+                    .context("unknown trio")? as u8;
+                self.next();
+            }
             _ if id.starts_with("event-") => {
                 self.route = [1, 4, 3][i as usize];
                 self.next();
@@ -277,14 +322,16 @@ impl Run {
                     (6, 0) => self.mask |= 4,
                     (9, 0) => self.mask |= 8,
                     (10, 0) => self.mask |= 16,
-                    (6, 1) => self.boost = true,
+                    (6, 1) => self.boosted = self.trio()[0],
                     (2 | 7, 1) => self.equip(),
                     (1 | 2 | 7, 0) | (4 | 9 | 10, 1) | (6, 2) => {
-                        if self.size < 6 {
-                            self.size += 1
-                        } else {
-                            self.route = 1
-                        }
+                        self.page = format!(
+                            "replace-{}-{}-{}",
+                            self.team,
+                            self.swap as u8,
+                            self.recruit()
+                        );
+                        return Ok(());
                     }
                     _ => self.train(),
                 }
@@ -336,6 +383,10 @@ impl Library {
                 "corridor version mismatch"
             );
         }
+        ensure!(
+            run.floor == 0 || (run.size == 3 && usize::from(run.team) < TRIOS.len()),
+            "invalid trio"
+        );
         let value = op(&mut run, &tx)?;
         if run.page.starts_with("prize-") || matches!(run.page.as_str(), "exit" | "loss" | "end") {
             tx.execute("INSERT INTO corridor_week VALUES(?,?,?) ON CONFLICT(user,week) DO UPDATE SET amount=max(amount,excluded.amount)",(i64::try_from(user)?,run.week,quota(run.cleared)))?;
@@ -455,7 +506,7 @@ impl Library {
             let i = match route {
                 [] if !s.choices.is_empty() => return Ok(()),
                 [] => 0,
-                [n] if (1..=7).contains(n) && *n as usize <= s.choices.len() => (*n - 1) as u8,
+                [n] if (1..=4).contains(n) && *n as usize <= s.choices.len() => (*n - 1) as u8,
                 _ => anyhow::bail!("invalid corridor choice"),
             };
             let (seed, at): (i64, i64) =
@@ -472,7 +523,7 @@ impl Library {
                     .context("missing final party")?
                     .npcs;
                 ensure!(
-                    party.len() == usize::from(r.size) && party.len() + 1 == s.choices.len(),
+                    party.len() == 3 && r.size == 3 && party.len() + 1 == s.choices.len(),
                     "invalid finalist count"
                 );
                 let prize = if i == r.size {
@@ -605,7 +656,15 @@ mod tests {
                 if f < 12 {
                     let page = r.active()[0].clone();
                     r.choose(&page, ((seed + u64::from(f)) % 3) as u8, 0, 0)?;
-                    assert!((3..=6).contains(&r.size) && r.rank <= 4 && r.mask.count_ones() <= 5);
+                    if r.page.starts_with("replace-") {
+                        let candidate = r.recruit();
+                        let before = r.trio();
+                        assert!(!before.contains(&candidate));
+                        r.choose(&r.page.clone(), (seed % 3) as u8, 0, 0)?;
+                        assert!(r.trio().contains(&candidate));
+                        assert_eq!(before.iter().filter(|v| r.trio().contains(v)).count(), 2);
+                    }
+                    assert!(r.size == 3 && r.rank <= 4 && r.mask.count_ones() <= 5);
                     assert!(r.choose(&page, 0, 0, 0).is_err());
                 }
             }
@@ -616,6 +675,38 @@ mod tests {
             assert!(r.choose(&page, 0, 0, 0).is_err());
             assert_eq!(r.active(), ["end"]);
             assert_eq!(r.cleared, 12);
+        }
+        Ok(())
+    }
+    #[test]
+    fn recruitment_tracks_the_selected_member_after_swap() -> Result<()> {
+        for team in 0..TRIOS.len() as u8 {
+            for swap in [false, true] {
+                for choice in 0..3 {
+                    let mut r = Run::begin(3, 1);
+                    r.floor = 7;
+                    r.reward = true;
+                    r.rank = 3;
+                    r.team = team;
+                    r.swap = swap;
+                    let before = r.trio();
+                    r.boosted = before[0];
+                    let candidate = r.recruit();
+                    let pick = r.active()[0].clone();
+                    r.choose(&pick, (3 - (r.roll() % 2) as u8) % 3, 0, 0)?;
+                    let page = r.page.clone();
+                    assert!(page.starts_with("replace-"));
+                    assert_eq!(r.floor, 7);
+                    r.choose(&page, choice, 0, 0)?;
+                    assert!(r.choose(&page, choice, 0, 0).is_err());
+                    let gone = before[usize::from(if swap { 2 - choice } else { choice })];
+                    assert!(!r.trio().contains(&gone));
+                    assert!(r.trio().contains(&candidate));
+                    assert_eq!(r.boosted, if gone == before[0] { 0 } else { before[0] });
+                    assert_eq!(r.floor, 8);
+                    assert_eq!(r.size, 3);
+                }
+            }
         }
         Ok(())
     }

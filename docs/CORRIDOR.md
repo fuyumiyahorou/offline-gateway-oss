@@ -22,6 +22,13 @@ pack and overlay through the existing Android staging process. Preserve the
 pack digest and the runtime story-dlc database when resuming a run. Back up
 account and story state together while the gateway is stopped.
 
+Version 1.2 keeps exactly three members. Recruiting opens a second choice
+listing the three current members in display order. Select one to release.
+The incoming member takes the team's level and skill rank. The roster returns
+to the preset order for that trio, with the current first/last swap applied.
+An NP upgrade stays with its recipient and is lost if that member leaves.
+There is no reserve bench. Only the final three appear in the prize list.
+
 Select the floor heading to inspect relics and lineup, swap first and last,
 or confirm abandonment. The other entry is the current encounter or choice.
 Skipping a choice keeps it open. The equipment card belongs to the first

@@ -32,7 +32,7 @@ pub(super) fn configure(battle: &mut Value, plan: &story_dlc::Encounter) -> Resu
     let info = &mut battle["battleInfo"];
     ensure!(info["userEquipId"] == 0, "unexpected master equipment");
     let party = rows(&info["myDeck"], "svts")?.clone();
-    ensure!((3..=6).contains(&party.len()), "invalid roster");
+    ensure!(party.len() == 3, "invalid roster");
     for (index, slot) in party.iter().enumerate() {
         let actor = rows_mut(info, "userSvt")?
             .iter_mut()

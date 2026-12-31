@@ -10,7 +10,16 @@ from pathlib import Path
 
 PACK = "nameless-corridor"
 WAR = 1_855_000_000
-POOLS = ((1, 2, 3, 4, 5, 6), (2, 3, 5, 1, 6, 4), (3, 1, 4, 2, 5, 6))
+POOLS = ((1, 2, 3), (2, 3, 5), (3, 1, 4))
+POOLS += tuple(t for t in itertools.combinations(range(1, 7), 3)
+               if all(set(t) != set(start) for start in POOLS))
+TEAMS = range(len(POOLS))
+
+
+def candidate(team, floor):
+    return sorted(set(range(1, 7)) - set(POOLS[team]))[floor % 3]
+
+
 SKILLS = ((5450, 92550, 57550), (37450, 19350, 94349),
           (41550, 59450, 12350), (93551, 39450, 213450),
           (89550, 81000, 229550), (36550, 79451, 33450), (16551, 36450, 41550))
@@ -25,7 +34,9 @@ RELICS = (
 
 
 def party(team, size, swap, rank, ce, boost, aid=False):
-    order = list(POOLS[team][:size])
+    if size != 3 or (boost and boost not in POOLS[team]):
+        raise ValueError("invalid trio")
+    order = list(POOLS[team])
     if swap:
         order[0], order[-1] = order[-1], order[0]
     if aid:
@@ -35,7 +46,7 @@ def party(team, size, swap, rank, ce, boost, aid=False):
         member = dict(slot=pos, svt_id=i * 100000 + 100, level=40 + 5 * rank,
                       hp=8000 + rank * 700, atk=6500 + rank * 550, ascension=4 if i == 6 and rank >= 3 else 3,
                       skill_ids=SKILLS[i-1], skill_levels=[4 + rank] * 3,
-                      np_id=NP[i-1], np_level=1 + int(boost and i == POOLS[team][0]))
+                      np_id=NP[i-1], np_level=1 + int(i == boost))
         if ce and pos == 1:
             member["equip"] = dict(svt_id=9400180, level=1, ascension=0)
         result.append(member)
@@ -69,7 +80,7 @@ def story(names):
         pages.append(scene)
 
     page("start", "无记名 · 回廊", ["启程", "规则", "返回"],
-         "十二层 · 余光 × 2 · 遗物 ≤ 5")
+         "三人组 · 招募 / 换人 · 余光 × 2")
     page("rules", "规则", line="战败 -1 余光。每战，重置。周奖：最高层，补差。")
     page("end", "登顶 · 结算", ["战报", "构筑", "离塔"])
     page("report", "战报", line="第 12 层 · 已突破 · 周奖 ≤ 100000 QP")
@@ -83,12 +94,18 @@ def story(names):
     for group, items in enumerate(RELICS):
         for variant, item in enumerate(items):
             page(f"bag-{group}-{variant}", "构筑 · 遗物", line=item)
-    for team, size in itertools.product(range(3), range(3, 7)):
+    size = 3
+    for team in TEAMS:
         roster = POOLS[team][:size]
         for swap in range(2):
             order = list(roster)
             if swap:
                 order[0], order[-1] = order[-1], order[0]
+            for guest in range(1, 7):
+                if guest not in roster:
+                    page(f"replace-{team}-{swap}-{guest}", "招募 · " + names[guest],
+                         ["换下 · " + names[i] for i in order],
+                         names[guest] + " 加入 · 选 1 人离队")
             page(f"team-{team}-{size}-{swap}", "构筑 · 队伍",
                  line=" / ".join(names[i] for i in order))
             page(f"prize-{team}-{size}-{swap}", "登顶 · 择一",
@@ -96,10 +113,10 @@ def story(names):
                  "保留 Lv / 再临 / 技能 / NP · 送入 · 礼箱")
         for index in range(6):
             variant, option = divmod(index, 2)
-            recruit = "招募 · " + names[POOLS[team][size]] if size < 6 else "下战 · 敌 HP -10%"
             for floor in [1, 2, 4, 6, 7, 9, 10]:
                 if variant and floor in (2, 7):
                     continue
+                recruit = "招募 · " + names[candidate(team, floor)]
                 choices = {
                     1: [recruit, "训练 · 全队", RELICS[0][variant]],
                     2: [recruit, "礼装 · 首席 NP 30%", "训练 · 全队"],
@@ -123,31 +140,35 @@ def story(names):
              ["余光 +1 或减伤", "训练 · 全队", "礼装 · 首席 NP 30% 或补给"],
              ("枪 · 18000 + 22000" if floor == 5 else "枪 · 30000 + 38000")
              + " / 满额时：下战敌 ATK -10%")
-    for args in itertools.product(range(3), range(3, 7), range(2), range(5), range(2), range(2)):
+    def shells(ranks):
+        for team, swap, rank, ce in itertools.product(TEAMS, range(2), ranks, range(2)):
+            for boost in ((0, *POOLS[team]) if rank >= 3 else (0,)):
+                yield team, size, swap, rank, ce, boost
+
+    for args in shells(range(5)):
         members = party(*args)
         page("fight-" + "-".join(map(str, args)), "出击 · " + names[(members[0]["svt_id"]//100000)]
              + " Lv." + str(members[0]["level"]), members=members)
     # Complete alternate shells keep the client preview immutable during a loan.
-    for args in itertools.product(range(3), range(3, 7), range(2), range(1, 5), range(2), range(2)):
+    for args in shells(range(1, 5)):
         if args[3] != 4 and args[5]:
             continue
         page("aid-" + "-".join(map(str, args)), "援军 · " + names[7],
              members=party(*args, aid=True))
-    for team, size, index in itertools.product(range(3), range(3, 7), range(6)):
+    for team, index in itertools.product(TEAMS, range(6)):
         variant, option = divmod(index, 2)
-        recruit = ("招募 · " + names[POOLS[team][size]]) if size < 6 else "下战 · 敌 HP -10%"
         for floor in (4, 9):
+            recruit = "招募 · " + names[candidate(team, floor)]
             choices = [RELICS[1 if floor == 4 else 3][variant], recruit,
                        RELICS[4][0] if floor == 4 else "强化 · 下战敌 HP / ATK -10%"]
             page(f"risk-{floor}-{team}-{size}-{index}", "险路 · 回报",
                  choices[option:]+choices[:option])
     page("last", "第 10 层 · 战利品", ["下战 · 敌 HP -10%", "训练 · 全队", "下战 · 敌 ATK -10%"])
     # Separate script IDs keep early battles with an identical roster free of the epilogue.
-    for team, size, swap, ce, boost in itertools.product(range(3), range(3, 7), range(2), range(2), range(2)):
-        args = (team, size, swap, 4, ce, boost)
+    for args in shells([4]):
         page("final-" + "-".join(map(str, args)), "终层 · 双重镜",
              members=party(*args))
-    return dict(pack_id=PACK, version="1.1", title="无记名 · 回廊", war_id=WAR,
+    return dict(pack_id=PACK, version="1.2", title="无记名 · 回廊", war_id=WAR,
                 native=dict(script_base=1955100, banner="corridor.png"), scenes=pages)
 
 

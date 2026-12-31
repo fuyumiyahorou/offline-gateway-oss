@@ -225,6 +225,14 @@ pub fn mount(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
                 && pack.story.rewind_id.is_none(),
             "invalid corridor"
         );
+        ensure!(
+            pack.story.version == "1.2"
+                && pack.story.scenes.iter().all(|s| s
+                    .battle_encounter
+                    .as_ref()
+                    .is_none_or(|battle| battle.npcs.len() == 3)),
+            "rebuild the corridor pack and overlay for three-member parties"
+        );
         corridor::schema(&db)?;
     }
     let lib = Arc::new(Library {
