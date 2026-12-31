@@ -2454,7 +2454,7 @@ impl Gateway {
             &mut db,
             &identity,
             if history.is_some() {
-                2123000000
+                lsg_assets_master::HISTORY_VERSION_BASE
             } else {
                 2122000000
             },

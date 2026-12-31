@@ -584,9 +584,17 @@ pub fn cached_master_bytes(cache: &Path, plain: &[u8]) -> Result<PathBuf> {
     lsg_files::publish(temp.into_temp_path(), &path)?;
     Ok(path)
 }
+pub const HISTORY_VERSION_BASE: u64 = 2_123_000_000;
 pub fn allocate_version(db: &mut rusqlite::Connection, identity: &Value, base: u64) -> Result<u64> {
     ensure!(
-        [2100000000, 2110000000, 2121000000, 2122000000].contains(&base),
+        [
+            2100000000,
+            2110000000,
+            2121000000,
+            2122000000,
+            HISTORY_VERSION_BASE
+        ]
+        .contains(&base),
         "version namespace"
     );
     let base = i64::try_from(base)?;
@@ -803,4 +811,23 @@ mod tests {
         assert!(AssetMount::load(dir.path(), &[], &manifest).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn history_version_survives_upgrade_and_fresh_ledger() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let old = allocate_version(&mut db, &Value::from(0), 2_122_000_000)?;
+    let version = allocate_version(&mut db, &Value::from(1), HISTORY_VERSION_BASE)?;
+    assert!(version > old);
+    assert_eq!(
+        allocate_version(&mut db, &Value::from(1), HISTORY_VERSION_BASE)?,
+        version
+    );
+    let mut fresh = rusqlite::Connection::open_in_memory()?;
+    assert_eq!(
+        allocate_version(&mut fresh, &Value::from(1), HISTORY_VERSION_BASE)?,
+        version
+    );
+    assert!(allocate_version(&mut db, &Value::from(2), HISTORY_VERSION_BASE + 1).is_err());
+    Ok(())
 }
