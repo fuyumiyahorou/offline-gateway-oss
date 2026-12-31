@@ -1469,6 +1469,11 @@ fn historical_exchange_runtime_sweep() -> Result<()> {
     )?));
     let mut master: Value = read(&db, "meta", &"shop")?;
     master["_history"] = read(&db, "meta", &"history")?;
+    sweep_exchanges(master)
+}
+
+#[cfg(all(test, feature = "runtime-audit"))]
+fn sweep_exchanges(master: Value) -> Result<()> {
     let mut tested = BTreeSet::new();
     let mut guarded = 0;
     for family in rows(&master, "_history")? {
@@ -1676,4 +1681,114 @@ fn scripted_main_result_without_compiled_policy() -> Result<()> {
             .is_err()
     );
     Ok(())
+}
+
+#[cfg(feature = "runtime-audit")]
+#[test]
+fn historical_shop_wire_and_purchase_agree_on_expired_pack() -> Result<()> {
+    let db = Arc::new(Mutex::new(Connection::open_with_flags(
+        std::env::var("GATE_AUDIT_DB")?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?));
+    let mut source: Value = read(&db, "meta", &"shop")?;
+    let history: Value = read(&db, "meta", &"history")?;
+    let mut shops = json!({});
+    shops["mstShop"] = read(&db, "window", &"mstShop")?;
+    let mut tables = json!({});
+    for name in ["mstEvent", "mstItem"] {
+        let handle = db.lock().unwrap();
+        let mut stmt = handle.prepare("SELECT data FROM canonical WHERE name=? ORDER BY part")?;
+        let mut bytes = Vec::new();
+        for part in stmt.query_map([name], |row| row.get::<_, Vec<u8>>(0))? {
+            bytes.extend(part?);
+        }
+        tables[name] = rmp_serde::from_slice(&bytes)?;
+    }
+    let at = 1_797_242_000;
+    let mut counts = BTreeMap::new();
+    let mut ids = BTreeSet::new();
+    for f in history.as_array().context("families")? {
+        historical::activate(f, &mut counts)?;
+        ids.extend(
+            f["shopIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_i64),
+        );
+    }
+    let open = workshop::open_events(&history, &counts);
+    let mut owners = BTreeMap::new();
+    let mut item_ids = BTreeSet::new();
+    for offer in rows_mut(&mut source, "mstShop")? {
+        let id = offer["id"].as_i64().context("shop id")?;
+        if ids.contains(&id) {
+            owners.insert(id, offer["eventId"].as_i64().context("event id")?);
+            offer["closedAt"] = json!(1451520000);
+            item_ids.extend(rows(offer, "itemIds")?.iter().filter_map(Value::as_i64));
+            if matches!(offer["purchaseType"].as_i64(), Some(1 | 18)) {
+                item_ids.extend(rows(offer, "targetIds")?.iter().filter_map(Value::as_i64));
+            }
+        }
+    }
+    for row in rows_mut(&mut shops, "mstShop")? {
+        if row["id"].as_i64().is_some_and(|id| ids.contains(&id)) {
+            row["closedAt"] = json!(1451520000);
+        }
+    }
+    // Force all three original deadlines in memory only. Keep the actual IDs,
+    // prices, stock, and rerun ownership from the installed pack.
+    for input in [&mut tables, &mut source] {
+        for item in rows_mut(input, "mstItem")? {
+            if item["id"].as_i64().is_some_and(|id| item_ids.contains(&id)) {
+                item["endedAt"] = json!(1767139200);
+            }
+        }
+    }
+    for event in rows_mut(&mut tables, "mstEvent")? {
+        if event["id"].as_i64().is_some_and(|id| open.contains(&id)) {
+            event["finishedAt"] = json!(1451520000);
+        }
+    }
+    let mut view = workshop::project_with_items(&shops, &tables, at)?;
+    let window = workshop::ExchangeWindow::project(&mut view, &source, &history, &open, at)?;
+    window.events(&mut tables["mstEvent"], at)?;
+    window.items(&mut tables["mstItem"], at)?;
+    let visible: BTreeSet<_> = rows(&tables, "mstEvent")?
+        .iter()
+        .filter(|e| e["finishedAt"].as_i64().is_some_and(|t| t > at))
+        .map(|e| e["id"].as_i64().unwrap())
+        .collect();
+    let mut seen = BTreeSet::new();
+    for row in rows(&view, "mstShop")? {
+        let id = row["id"].as_i64().context("id")?;
+        if ids.contains(&id) {
+            assert_eq!(row["eventId"], owners[&id]);
+            assert!(visible.contains(&owners[&id]), "expired event for {id}");
+            assert!(row["closedAt"].as_i64().unwrap() > at);
+            seen.insert(id);
+        }
+    }
+    assert!(!ids.is_empty());
+    assert_eq!(seen, ids);
+    let live: BTreeSet<_> = rows(&tables, "mstItem")?
+        .iter()
+        .filter(|i| i["endedAt"].as_i64().is_some_and(|end| end > at))
+        .filter_map(|i| i["id"].as_i64())
+        .collect();
+    assert!(item_ids.is_subset(&live));
+    assert!(
+        !rows(&tables, "mstEvent")?.iter().any(|e| e["bannerId"] == 0
+            && e["noticeBannerId"] == 0
+            && e["endedAt"].as_i64().is_some_and(|end| end <= at)
+            && e["finishedAt"].as_i64().is_some_and(|end| end > at)
+            && e["noticeAt"].as_i64().is_some_and(|start| start <= at))
+    );
+    println!(
+        "projected {} archived exchanges and {} items",
+        seen.len(),
+        item_ids.len()
+    );
+    source["_history"] = history;
+    sweep_exchanges(source)
 }

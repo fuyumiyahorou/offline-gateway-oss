@@ -1,5 +1,7 @@
 //! Saved permanent-shop predicates, stock generations and atomic coupon reset.
 use super::*;
+mod exchange;
+pub(super) use exchange::{ExchangeWindow, open_events};
 const EQUIP_ALLOC: &str = "workshop:alloc:master-equipment";
 const FACE_BINDING: &str = "offline-master-face-initial-instance-binding-v1";
 
@@ -749,21 +751,12 @@ fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Re
     }
     if event > 0 && row["shopType"] == 1 {
         ensure!(
-            row["payType"] == 6
-                && historical::exchange_open(counts, event)
-                && list(master, "_history").any(|f| f["events"]
-                    .as_array()
-                    .is_some_and(|v| v.contains(&row["eventId"]))
-                    && f["shopIds"]
-                        .as_array()
-                        .is_some_and(|v| v.contains(&row["id"]))),
+            historical::exchange_open(counts, event) && exchange::listed(&master["_history"], row),
             "inactive historical exchange"
         );
-        ensure!(
-            n(row, "openedAt") <= at && at < n(row, "closedAt"),
-            "exchange closed"
-        );
-        return Ok(row.clone());
+        let mut exchange = row.clone();
+        ensure!(exchange::extend_offer(&mut exchange, at), "exchange closed");
+        return Ok(exchange);
     }
     ensure!(
         row["eventId"] == 0
@@ -983,11 +976,22 @@ fn debit(tables: &mut Value, offer: &Value, quantity: i64, free: bool, at: i64) 
     Ok(())
 }
 fn credit(master: &Value, tables: &mut Value, id: i64, amount: i64, at: i64) -> Result<()> {
+    credit_item(master, tables, id, amount, at, None)
+}
+fn credit_item(
+    master: &Value,
+    tables: &mut Value,
+    id: i64,
+    amount: i64,
+    at: i64,
+    exchange: Option<i64>,
+) -> Result<()> {
     let item = list(master, "mstItem")
         .find(|r| r["id"] == id)
         .context("shop reward item")?;
     ensure!(
-        item["eventId"] == 0 && n(item, "startedAt") <= at && at < n(item, "endedAt"),
+        (item["eventId"] == 0 || exchange.is_some_and(|event| item["eventId"] == event))
+            && exchange::item_live(item, at, exchange),
         "shop item lifetime"
     );
     if id == 4 {
@@ -1062,6 +1066,8 @@ fn issue(
     }
     ensure!(rewards.len() <= 99, "shop bundle bound");
     let scope = tables["userGame"][0]["userId"].clone();
+    // Only offer() can admit an archived exchange, after activation and membership checks.
+    let exchange = exchange::listed(&master["_history"], offer).then(|| n(offer, "eventId"));
     let mut gifted = false;
     for (kind, id, mut amount) in rewards {
         ensure!(
@@ -1071,14 +1077,14 @@ fn issue(
         let item = if matches!(kind, 1 | 18) {
             Some(
                 list(master, "mstItem")
-                    .find(|r| r["id"] == id && n(r, "startedAt") <= at && at < n(r, "endedAt"))
+                    .find(|r| r["id"] == id && exchange::item_live(r, at, exchange))
                     .context("shop present item")?,
             )
         } else {
             None
         };
         if kind == 1 && item.is_some_and(|r| r["isPresent"] == false || r["isPresent"] == 0) {
-            credit(master, tables, id, amount, at)?;
+            credit_item(master, tables, id, amount, at, exchange)?;
             continue;
         }
         ensure!(
