@@ -169,6 +169,7 @@ impl Pack {
         pin: &str,
         at: i64,
         catalog: Option<(&summon_rules::Catalog, &[i64], &[i64])>,
+        exchanges: &BTreeSet<i64>,
     ) -> Result<PathBuf> {
         let cache = &g.config.runtime.cache;
         let path = cache.join(format!("{pin}.wire"));
@@ -180,6 +181,7 @@ impl Pack {
         let dir = tempfile::tempdir_in(cache)?;
         let mut names: BTreeSet<String> = self.tables.iter().cloned().collect();
         let mut changed = BTreeSet::new();
+        let mut exchange = workshop::ExchangeWindow::default();
         for group in 0..3 {
             let mut window = json!({});
             for k in self.tables.iter().filter(|k| dynamic(k)) {
@@ -200,11 +202,26 @@ impl Pack {
                 };
             }
             let projected = match group {
-                0 => workshop::project_with_items(
-                    &window,
-                    &json!({"mstItem":self.projected_table("mstItem")?,"mstSetItem":if names.contains("mstSetItem") {self.projected_table("mstSetItem")?}else{json!([])}}),
-                    at,
-                )?,
+                0 => {
+                    let mut projected = workshop::project_with_items(
+                        &window,
+                        &json!({"mstItem":self.projected_table("mstItem")?,"mstSetItem":if names.contains("mstSetItem") {self.projected_table("mstSetItem")?}else{json!([])}}),
+                        at,
+                    )?;
+                    if !exchanges.is_empty()
+                        && let Some(history) = &self.history
+                    {
+                        let shop: Option<Value> = read(&self.db, "meta", &"shop")?;
+                        exchange = workshop::ExchangeWindow::project(
+                            &mut projected,
+                            shop.as_ref().unwrap_or(&window),
+                            history,
+                            exchanges,
+                            at,
+                        )?;
+                    }
+                    projected
+                }
                 1 => {
                     if let Some((catalog, active, weekly)) = catalog {
                         let mode = if g.config.business.economy == "offline_boosted" {
@@ -243,6 +260,7 @@ impl Pack {
             "mstLoginQuest",
         ]
         .into_iter()
+        .chain((!exchanges.is_empty()).then_some("mstItem"))
         .chain(extra)
         {
             if !names.contains(table) {
@@ -252,7 +270,9 @@ impl Pack {
             if table == "mstLoginQuest" {
                 master_view::login_notices(&mut view, at)?;
             } else if table == "mstEvent" {
-                master_view::archive_terminal(&mut view)?;
+                exchange.events(&mut view, at)?;
+            } else if table == "mstItem" {
+                exchange.items(&mut view, at)?;
             } else if table == "mstWarAdd" {
                 let source: Value = read(&self.db, "table", &table)?;
                 restore_terminal_rules(&mut view, &source)?;

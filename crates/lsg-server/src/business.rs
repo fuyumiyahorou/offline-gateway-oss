@@ -2288,7 +2288,9 @@ impl Gateway {
             } else {
                 0
             };
-        let catalog_view = if let Some(catalog) = &self.summon_catalog {
+        let mut exchanges = BTreeSet::new();
+        let history = self.pack.as_ref().and_then(|p| p.history.as_ref());
+        let catalog_view = if self.summon_catalog.is_some() || history.is_some() {
             let fallback = self.active_slot.or_else(|| {
                 if authenticated.is_some() || self.title_slot.is_some() {
                     return None;
@@ -2328,13 +2330,18 @@ impl Gateway {
                     tutorial_completion::blank_stage(),
                 )
             };
-            if let Some(history) = self.pack.as_ref().and_then(|p| p.history.as_ref()) {
+            if let Some(history) = history {
                 historical::reconcile(history, tables, &mut counts);
+                exchanges = workshop::open_events(history, &counts);
             }
-            let mut active = catalog.active(&self.master, tables, &mut counts, at)?;
-            tutorial_gacha::include_pending(&mut active, &stage, tables, &counts);
-            let weekly = catalog.weekly(scope as i64, at, &mut counts)?;
-            Some((active, weekly, scope))
+            if let Some(catalog) = &self.summon_catalog {
+                let mut active = catalog.active(&self.master, tables, &mut counts, at)?;
+                tutorial_gacha::include_pending(&mut active, &stage, tables, &counts);
+                let weekly = catalog.weekly(scope as i64, at, &mut counts)?;
+                Some((active, weekly, scope))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -2346,7 +2353,8 @@ impl Gateway {
         std::fs::create_dir_all(&self.config.runtime.cache)?;
         let mut db = Connection::open(self.config.runtime.cache.join("versions.sqlite"))?;
         if let Some(data) = self.pack.as_ref().and_then(|p| p.history.as_ref()) {
-            identity["history_v3"] = json!(digest(&lsg_crypto_codec::json_encode(data)?));
+            identity["exchange_events"] = json!(exchanges);
+            identity["history_v4"] = json!(digest(&lsg_crypto_codec::json_encode(data)?));
         }
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref()) {
             identity["story_dlc"] = json!(lib.pin()?);
@@ -2358,7 +2366,15 @@ impl Gateway {
         }
         // A fresh companion may start with an empty version ledger while
         // Unity still holds the previous release's first dateVer.
-        let date_version = lsg_assets_master::allocate_version(&mut db, &identity, 2122000000)?;
+        let date_version = lsg_assets_master::allocate_version(
+            &mut db,
+            &identity,
+            if history.is_some() {
+                2123000000
+            } else {
+                2122000000
+            },
+        )?;
         if authenticated.is_some() {
             let mut result = full_routes::check_version(fields, i64::try_from(date_version)?)?;
             if self.config.language.profile == "zh_CN" && result["response"][0]["resCode"] == "99" {
@@ -2390,7 +2406,7 @@ impl Gateway {
                             |(c, (active, weekly, _))| (c, active.as_slice(), weekly.as_slice()),
                         );
                     let path = if let Some(pack) = &self.pack {
-                        pack.wire(self, &pin, at, catalog)?
+                        pack.wire(self, &pin, at, catalog, &exchanges)?
                     } else {
                         let master = &self.master;
                         let view = master_view::compile(
