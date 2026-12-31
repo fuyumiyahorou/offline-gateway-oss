@@ -2823,11 +2823,7 @@ impl Engine {
             success["oldUserEquip"] = json!([]);
             return Ok(success);
         }
-        let slots = rows(&battle["battleInfo"]["myDeck"], "svts")?;
-        if battle["battleInfo"]["userEquipId"] == 0
-            && !slots.is_empty()
-            && slots.iter().all(|slot| slot["isFollowerSvt"] == true)
-        {
+        if fixed_npc_without_equip(&battle["battleInfo"]) {
             success["oldUserEquip"] = json!([]);
             return Ok(success);
         }
@@ -4462,4 +4458,24 @@ fn permanent_phase_audit() -> Result<()> {
     );
     ensure!(checked > 0 && errors.is_empty(), "{}", errors.join("\n"));
     Ok(())
+}
+
+fn fixed_npc_without_equip(info: &Value) -> bool {
+    info["userEquipId"] == 0
+        && info["myDeck"]["svts"].as_array().is_some_and(|slots| {
+            !slots.is_empty() && slots.iter().all(|slot| slot["isFollowerSvt"] == true)
+        })
+}
+
+#[test]
+fn result_skips_equipment_only_for_unarmed_guest_parties() {
+    let mut info = json!({"userEquipId":0,"myDeck":{"svts":[{"isFollowerSvt":true},{"isFollowerSvt":true},{"isFollowerSvt":true}]}});
+    assert!(fixed_npc_without_equip(&info));
+    info["userEquipId"] = json!(1);
+    assert!(!fixed_npc_without_equip(&info));
+    info["userEquipId"] = json!(0);
+    info["myDeck"]["svts"][1]["isFollowerSvt"] = json!(false);
+    assert!(!fixed_npc_without_equip(&info));
+    info["myDeck"]["svts"] = json!([]);
+    assert!(!fixed_npc_without_equip(&info));
 }

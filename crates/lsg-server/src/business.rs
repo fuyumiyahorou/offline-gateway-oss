@@ -721,7 +721,10 @@ impl Gateway {
                 && let Some(frozen) = lib.corridor_snapshot(user)?
                 && frozen["battle"]["id"] == number(&fields, "battleId")?
             {
-                let mut shadow = corridor::shadow(user);
+                // The isolated combat builder has no account or story progress.
+                // Resume replaces client tables, so retain the actual login view.
+                let mut shadow = self.slots[index].tables.clone();
+                shadow["userQuest"] = dlc_quests(&lib, user, &shadow, at)?;
                 shadow["battle"] = json!([frozen["battle"]]);
                 return battle_control::resume(&self.master, &shadow, &fields, at, None);
             }
