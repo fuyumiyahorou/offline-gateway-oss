@@ -35,7 +35,9 @@ The build view steps through owned relics and then the lineup. A new run resets 
 The UTC Monday week of entry determines the reward window. Reaching floors
 3, 6, 9 and 12 earns cumulative caps of 10000, 30000, 60000 and 100000 QP.
 Only the difference is delivered to the present box, including after a loss
-or voluntary exit. After the final victory, open the sole pending choice and select
+or voluntary exit. The last battle has its own phase-one epilogue. Advance past the loot screen
+to open it automatically. If interrupted, use the pending choice in the gate.
+Both routes share the same one-time grant. Select
 one permanent member of the final lineup or an extra 10000 QP. This one-time
 choice per clear is separate from weekly QP. The present retains the member's
 level, ascension, skills and NP rank. Receiving it computes permanent stats

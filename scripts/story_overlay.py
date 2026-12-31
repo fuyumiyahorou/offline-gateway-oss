@@ -151,6 +151,17 @@ def scripts(codec, base, additions):
     return output
 
 
+def add_final_scripts(ir, additions):
+    """The final battle's phase-one epilogue shares the resumable prize script."""
+    base = ir["native"]["script_base"]
+    ids = {scene["id"]: f"{base+i:08}" for i, scene in enumerate(ir["scenes"])}
+    for name, sid in ids.items():
+        if name.startswith("final-"):
+            prize = "prize-" + "-".join(name.split("-")[1:4])
+            require(prize in ids and sid + "11" not in additions, "missing or duplicate finale")
+            additions[sid + "11"] = additions[ids[prize] + "10"]
+
+
 def build(codec, output, packs, banners, *, experimental_audio=False,
           hca_key_file=None, audio_codec="hca", acb_volume=1.0, bgm_gain_db=0.0,
           voice_template_count=None, gate_master=None, gate_font=None, gate_labels=None,
@@ -237,6 +248,8 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                 sid = match.group(1)
                 require(sid not in additions, "duplicate script")
                 additions[sid] = local(name)
+        if key == "nameless-corridor":
+            add_final_scripts(ir, additions)
     chapters = {}
     if gate_master:
         from kaleidoscope import compile_gate

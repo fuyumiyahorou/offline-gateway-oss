@@ -101,7 +101,13 @@ impl Run {
     fn fight(&self) -> String {
         format!(
             "{}-{}-{}-{}-{}-{}-{}",
-            if self.route == 4 { "aid" } else { "fight" },
+            if self.floor == 12 {
+                "final"
+            } else if self.route == 4 {
+                "aid"
+            } else {
+                "fight"
+            },
             self.team,
             self.size,
             self.swap as u8,
@@ -387,12 +393,41 @@ impl Library {
     pub(super) fn pages(&self, user: u64) -> Result<Vec<String>> {
         self.corridor(user, |r, _| Ok(r.active()))
     }
+    pub fn corridor_epilogue(&self, user: u64, q: u32, key: &str, choices: &[i64]) -> Result<()> {
+        let pack = self.packs.get(ID).context("missing corridor")?;
+        let scene = pack
+            .story
+            .scenes
+            .iter()
+            .find(|s| s.quest_id == q && s.id.starts_with("final-"))
+            .context("not a finale")?;
+        ensure!((1..=128).contains(&key.len()), "invalid operation key");
+        let name = scene
+            .id
+            .split('-')
+            .skip(1)
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("-");
+        let page = pack.story.scene(&format!("prize-{name}"))?;
+        self.submit(user, page, key, Some(choices), Some(&scene.id))
+    }
     pub(super) fn action(
         &self,
         user: u64,
         s: &Scene,
         key: &str,
         choices: Option<&[i64]>,
+    ) -> Result<()> {
+        self.submit(user, s, key, choices, None)
+    }
+    fn submit(
+        &self,
+        user: u64,
+        s: &Scene,
+        key: &str,
+        choices: Option<&[i64]>,
+        finale: Option<&str>,
     ) -> Result<()> {
         self.corridor(user, |r, tx| {
             let digest = hash(&serde_json::to_vec(&(s.quest_id, choices))?);
@@ -413,6 +448,9 @@ impl Library {
                 s.battle_encounter.is_none() && r.active().contains(&s.id),
                 "inactive corridor choice"
             );
+            if let Some(id) = finale {
+                ensure!(r.fight() == id, "wrong final party");
+            }
             let Some(route) = choices else { return Ok(()) };
             let i = match route {
                 [] if !s.choices.is_empty() => return Ok(()),
@@ -660,6 +698,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(lib.corridor_snapshot(7)?, Some(frozen));
+        assert!(lib.corridor_epilogue(7, 40, "early", &[1]).is_err());
         lib.settle_corridor(7, 101, true, |_| Ok(()))?;
         assert!(lib.corridor_snapshot(7)?.is_none());
         assert!(lib.settle_corridor(7, 101, true, |_| Ok(())).is_err());
@@ -669,8 +708,10 @@ mod tests {
         assert!(lib.action(8, s, "other", Some(&[1])).is_err());
         lib.action(7, s, "skip", Some(&[]))?;
         assert!(lib.corridor_prizes(7)?.is_empty());
-        lib.action(7, s, "same", Some(&[2]))?;
-        lib.action(7, s, "same", Some(&[2]))?;
+        assert!(lib.corridor_epilogue(7, 41, "other", &[1]).is_err());
+        lib.corridor_epilogue(7, 40, "same", &[2])?;
+        lib.corridor_epilogue(7, 40, "same", &[2])?;
+        assert!(lib.corridor_epilogue(7, 40, "changed", &[1]).is_err());
         assert!(lib.action(7, s, "same", Some(&[3])).is_err());
         assert!(lib.action(7, s, "second", Some(&[4])).is_err());
         let prizes = lib.corridor_prizes(7)?;

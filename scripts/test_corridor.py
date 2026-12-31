@@ -39,6 +39,21 @@ class CorridorTests(unittest.TestCase):
         self.assertEqual(len(set(itertools.chain(*RELICS)) & labels & bag), 15)
         self.assertEqual(sum(k.startswith("fight-") for k in keys), 480)
 
+    def test_only_final_battles_play_the_matching_prize(self):
+        from story_overlay import add_final_scripts
+        pack = story({i: f"Actor {i}" for i in range(1, 8)})
+        base = pack["native"]["script_base"]
+        scripts = {f"{base+i:08}10": scene["id"] for i, scene in enumerate(pack["scenes"])}
+        add_final_scripts(pack, scripts)
+        self.assertEqual(sum(k.endswith("11") for k in scripts), 96)
+        for i, scene in enumerate(pack["scenes"]):
+            epilogue = scripts.get(f"{base+i:08}11")
+            if scene["id"].startswith("final-"):
+                self.assertEqual(epilogue, "prize-" + "-".join(scene["id"].split("-")[1:4]))
+                self.assertTrue(all(m["level"] == 60 for m in scene["battle_encounter"]["npcs"]))
+            else:
+                self.assertIsNone(epilogue)
+
     def test_temporary_ally(self):
         for team, size, swap in itertools.product(range(3), range(3, 7), range(2)):
             args = (team, size, swap, 4, True, True)

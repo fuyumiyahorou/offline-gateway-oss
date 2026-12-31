@@ -142,6 +142,11 @@ def story(names):
             page(f"risk-{floor}-{team}-{size}-{index}", "险路 · 回报",
                  choices[option:]+choices[:option])
     page("last", "第 10 层 · 战利品", ["下战 · 敌 HP -10%", "训练 · 全队", "下战 · 敌 ATK -10%"])
+    # Separate script IDs keep early battles with an identical roster free of the epilogue.
+    for team, size, swap, ce, boost in itertools.product(range(3), range(3, 7), range(2), range(2), range(2)):
+        args = (team, size, swap, 4, ce, boost)
+        page("final-" + "-".join(map(str, args)), "终层 · 双重镜",
+             members=party(*args))
     return dict(pack_id=PACK, version="1.1", title="无记名 · 回廊", war_id=WAR,
                 native=dict(script_base=1955100, banner="corridor.png"), scenes=pages)
 

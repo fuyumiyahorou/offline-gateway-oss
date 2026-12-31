@@ -729,6 +729,28 @@ impl Gateway {
                 self.corridor_pay(&lib, index, at)?;
             }
         }
+        if path == "/battle/routeSelect"
+            && let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.clone())
+            && let Ok(q) = u32::try_from(number(&fields, "questId")?)
+            && lib.is_corridor(q)
+        {
+            ensure!(
+                number(&fields, "questPhase")? == 1,
+                "invalid corridor phase"
+            );
+            let routes: Vec<i64> =
+                serde_json::from_value(json!(array_field(&fields, "routeSelect")?))?;
+            let user = self.slots[index].identity.user_id;
+            lib.corridor_epilogue(user, q, text(&fields, "idempotencyKey")?, &routes)?;
+            self.corridor_pay(&lib, index, at)?;
+            let quests = dlc_quests(&lib, user, &self.slots[index].tables, at)?;
+            return Ok(packet(
+                account::nid(path)?,
+                json!({}),
+                json!({"userQuest":quests}),
+                at,
+            ));
+        }
         if story_engine::ROUTES.contains(&path)
             && let Some(p) = &self.pack
             && kaleidoscope::owns(number(&fields, "questId")?, p.readers)
