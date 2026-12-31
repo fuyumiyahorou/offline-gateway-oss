@@ -170,6 +170,7 @@ impl Pack {
         at: i64,
         catalog: Option<(&summon_rules::Catalog, &[i64], &[i64])>,
         exchanges: &BTreeSet<i64>,
+        alternate_guide: bool,
     ) -> Result<PathBuf> {
         let cache = &g.config.runtime.cache;
         let path = cache.join(format!("{pin}.wire"));
@@ -248,6 +249,7 @@ impl Pack {
                 out.flush()?;
             }
         }
+        let mut visible = BTreeSet::new();
         let extra = self
             .native_rows
             .as_object()
@@ -261,6 +263,8 @@ impl Pack {
         ]
         .into_iter()
         .chain((!exchanges.is_empty()).then_some("mstItem"))
+        .chain((!exchanges.is_empty()).then_some("mstEventDetail"))
+        .chain(alternate_guide.then_some("mstEventRewardScene"))
         .chain(extra)
         {
             if !names.contains(table) {
@@ -270,7 +274,16 @@ impl Pack {
             if table == "mstLoginQuest" {
                 master_view::login_notices(&mut view, at)?;
             } else if table == "mstEvent" {
-                exchange.events(&mut view, at)?;
+                visible = exchange.events(&mut view, at)?;
+            } else if table == "mstEventDetail" {
+                if visible.is_empty() {
+                    continue;
+                }
+                workshop::ExchangeWindow::complete_details(&mut view, &visible)?;
+            } else if table == "mstEventRewardScene" && alternate_guide {
+                if !workshop::ExchangeWindow::restore_guide(&mut view, &visible)? {
+                    continue;
+                }
             } else if table == "mstItem" {
                 exchange.items(&mut view, at)?;
             } else if table == "mstWarAdd" {

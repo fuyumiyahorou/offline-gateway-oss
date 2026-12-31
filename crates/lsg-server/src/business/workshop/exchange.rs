@@ -53,6 +53,33 @@ pub(crate) struct ExchangeWindow {
     items: BTreeSet<(i64, i64)>,
 }
 impl ExchangeWindow {
+    pub(crate) const GUIDE_EVENT: i64 = 80627;
+    pub(crate) const ORIGINAL: i64 = 109837340;
+    pub(crate) const ALTERNATE: i64 = 705400;
+
+    // Both reward tabs have the same alternate speaker in the event voice table.
+    // Leave custom lineups, costumes and the original guide's release rules intact.
+    pub(crate) fn restore_guide(view: &mut Value, visible: &BTreeSet<i64>) -> Result<bool> {
+        if !visible.contains(&Self::GUIDE_EVENT) {
+            return Ok(false);
+        }
+        let mut changed = false;
+        for row in view.as_array_mut().context("exchange scenes")? {
+            if row["eventId"] == Self::GUIDE_EVENT
+                && matches!(
+                    (row["slot"].as_i64(), row["type"].as_i64()),
+                    (Some(0), Some(3)) | (Some(1), Some(1))
+                )
+                && row["guideImageIds"] == json!([Self::ORIGINAL])
+                && row["guideLimitCounts"] == json!([0])
+            {
+                row["guideImageIds"][0] = json!(Self::ALTERNATE);
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
     pub(crate) fn project(
         shops: &mut Value,
         source: &Value,
@@ -131,8 +158,9 @@ impl ExchangeWindow {
         }
         Ok(())
     }
-    pub(crate) fn events(&self, view: &mut Value, at: i64) -> Result<()> {
+    pub(crate) fn events(&self, view: &mut Value, at: i64) -> Result<BTreeSet<i64>> {
         master_view::archive_terminal(view)?;
+        let mut visible = BTreeSet::new();
         for row in view.as_array_mut().context("exchange events")? {
             if !self.events.contains(&n(row, "id")) || n(row, "startedAt") > at {
                 continue;
@@ -142,6 +170,26 @@ impl ExchangeWindow {
                 extend(row, "noticeAt");
             }
             extend(row, "finishedAt");
+            if at < n(row, "finishedAt") {
+                visible.insert(n(row, "id"));
+            }
+        }
+        Ok(visible)
+    }
+
+    // The enhancement menu dereferences a detail even for exchange-only events.
+    // Early archives predate that table. Never overwrite a real event's rules.
+    pub(crate) fn complete_details(view: &mut Value, visible: &BTreeSet<i64>) -> Result<()> {
+        let rows = view.as_array_mut().context("exchange details")?;
+        let present: BTreeSet<_> = rows.iter().map(|row| n(row, "eventId")).collect();
+        for id in visible.difference(&present) {
+            rows.push(json!({
+                "eventId": id, "script": {}, "flag": 0, "eventGaugeType": 0,
+                "condQuestId": 0, "condQuestPhase": 0, "condMessage": "",
+                "shopCondQuestId": 0, "shopCondQuestPhase": 0, "shopCondMessage": "",
+                "entryCondMessage": "", "pointImageId": 0, "rewardButtonImageId": 0,
+                "tutorialImageIds": []
+            }));
         }
         Ok(())
     }
@@ -150,6 +198,29 @@ impl ExchangeWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exchange_only_details_are_neutral_scoped_and_idempotent() -> Result<()> {
+        let window = ExchangeWindow {
+            events: BTreeSet::from([1, 2, 3, 5]),
+            ..Default::default()
+        };
+        let mut events = json!([{"id":1,"endedAt":OLD},{"id":2,"endedAt":OLD},
+            {"id":3,"startedAt":AT+1},{"id":4,"endedAt":OLD}]);
+        let visible = window.events(&mut events, AT)?;
+        assert_eq!(visible, BTreeSet::from([1, 2]));
+        let mut details = json!([{"eventId":2,"script":{"rule":true},"shopCondQuestId":9}]);
+        let original = details[0].clone();
+        for _ in 0..2 {
+            ExchangeWindow::complete_details(&mut details, &visible)?;
+        }
+        assert_eq!(details.as_array().unwrap().len(), 2);
+        assert_eq!(details[0], original);
+        assert_eq!(details[1]["eventId"], 1);
+        assert_eq!(details[1]["script"], json!({}));
+        assert_eq!(details[1]["flag"], 0);
+        assert_eq!(events[0]["endedAt"], OLD);
+        Ok(())
+    }
     const AT: i64 = 1_797_242_000;
     const OLD: i64 = 1_451_520_000;
     fn fixture() -> Value {
@@ -299,4 +370,27 @@ mod tests {
         assert_eq!(saved["userItem"][1]["num"], 1);
         Ok(())
     }
+}
+
+#[test]
+fn exchange_guide_only_changes_the_two_original_tabs() -> Result<()> {
+    let mut data = json!([
+        {"eventId":80627,"slot":0,"type":3,"guideImageIds":[109837340],"guideLimitCounts":[0],"flag":2},
+        {"eventId":80627,"slot":1,"type":1,"guideImageIds":[109837340],"guideLimitCounts":[0]},
+        {"eventId":80627,"slot":1,"type":1,"guideImageIds":[109837340],"guideLimitCounts":[1]},
+        {"eventId":80627,"slot":0,"type":3,"guideImageIds":[109837340,9],"guideLimitCounts":[0,0]},
+        {"eventId":80627,"slot":2,"type":1,"guideImageIds":[109837340],"guideLimitCounts":[0]},
+        {"eventId":80628,"slot":1,"type":1,"guideImageIds":[109837340],"guideLimitCounts":[0]}
+    ]);
+    let mut expected = data.clone();
+    assert!(!ExchangeWindow::restore_guide(&mut data, &BTreeSet::new())?);
+    assert_eq!(data, expected);
+    let active = BTreeSet::from([80627]);
+    assert!(ExchangeWindow::restore_guide(&mut data, &active)?);
+    assert!(!ExchangeWindow::restore_guide(&mut data, &active)?);
+    for i in [0, 1] {
+        expected[i]["guideImageIds"][0] = json!(705400);
+    }
+    assert_eq!(data, expected);
+    Ok(())
 }

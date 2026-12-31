@@ -2439,9 +2439,18 @@ impl Gateway {
         let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"kaleidoscope-v5","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
         std::fs::create_dir_all(&self.config.runtime.cache)?;
         let mut db = Connection::open(self.config.runtime.cache.join("versions.sqlite"))?;
+        let alternate_guide = exchanges.contains(&workshop::ExchangeWindow::GUIDE_EVENT)
+            && crate::asset_routes::use_alternate_guide(
+                &self.config,
+                workshop::ExchangeWindow::ORIGINAL,
+                workshop::ExchangeWindow::ALTERNATE,
+            );
         if let Some(data) = self.pack.as_ref().and_then(|p| p.history.as_ref()) {
+            if alternate_guide {
+                identity["alternate_exchange_guide"] = json!(true);
+            }
             identity["exchange_events"] = json!(exchanges);
-            identity["history_v5"] = json!(digest(&lsg_crypto_codec::json_encode(data)?));
+            identity["history_v7"] = json!(digest(&lsg_crypto_codec::json_encode(data)?));
         }
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref()) {
             identity["story_dlc"] = json!(lib.pin()?);
@@ -2493,7 +2502,7 @@ impl Gateway {
                             |(c, (active, weekly, _))| (c, active.as_slice(), weekly.as_slice()),
                         );
                     let path = if let Some(pack) = &self.pack {
-                        pack.wire(self, &pin, at, catalog, &exchanges)?
+                        pack.wire(self, &pin, at, catalog, &exchanges, alternate_guide)?
                     } else {
                         let master = &self.master;
                         let view = master_view::compile(

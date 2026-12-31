@@ -1695,7 +1695,7 @@ fn historical_shop_wire_and_purchase_agree_on_expired_pack() -> Result<()> {
     let mut shops = json!({});
     shops["mstShop"] = read(&db, "window", &"mstShop")?;
     let mut tables = json!({});
-    for name in ["mstEvent", "mstItem"] {
+    for name in ["mstEvent", "mstItem", "mstEventDetail"] {
         let handle = db.lock().unwrap();
         let mut stmt = handle.prepare("SELECT data FROM canonical WHERE name=? ORDER BY part")?;
         let mut bytes = Vec::new();
@@ -1756,7 +1756,22 @@ fn historical_shop_wire_and_purchase_agree_on_expired_pack() -> Result<()> {
     }
     let mut view = workshop::project_with_items(&shops, &tables, at)?;
     let window = workshop::ExchangeWindow::project(&mut view, &source, &history, &open, at)?;
-    window.events(&mut tables["mstEvent"], at)?;
+    let projected = window.events(&mut tables["mstEvent"], at)?;
+    let original_details = rows(&tables, "mstEventDetail")?.to_vec();
+    workshop::ExchangeWindow::complete_details(&mut tables["mstEventDetail"], &projected)?;
+    let details = rows(&tables, "mstEventDetail")?;
+    assert!(details.starts_with(&original_details));
+    for id in &projected {
+        assert!(
+            details.iter().any(|r| r["eventId"] == *id),
+            "missing event detail {id}"
+        );
+    }
+    eprintln!(
+        "exchange events {}, added details {}",
+        projected.len(),
+        details.len() - original_details.len()
+    );
     window.items(&mut tables["mstItem"], at)?;
     let visible: BTreeSet<_> = rows(&tables, "mstEvent")?
         .iter()

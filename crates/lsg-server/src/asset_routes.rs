@@ -41,12 +41,12 @@ impl Routes {
         Ok(Some(file))
     }
 }
-pub(super) fn attach(mut router: Router, c: &Config) -> Result<Router> {
+fn open_routes(c: &Config) -> Result<Routes> {
     let a = &c.assets;
     let db = Connection::open_with_flags(&a.route_map, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.execute_batch("PRAGMA cache_size=-512;")?;
     db.prepare("SELECT name,overlay FROM files LIMIT 1")?;
-    let routes = Arc::new(Routes {
+    Ok(Routes {
         db: Mutex::new(db),
         base: if a.micro {
             // Optional USB-seeded phone cache, still restricted to indexed files.
@@ -62,7 +62,49 @@ pub(super) fn attach(mut router: Router, c: &Config) -> Result<Router> {
             .first()
             .context("overlay mount")?
             .canonicalize()?,
-    });
+    })
+}
+
+// A micro pack may have no server-side copy of assets cached by the client.
+// In that case the route index, not the local directory, determines availability.
+impl Routes {
+    fn figure_available(&self, id: i64) -> Result<bool> {
+        let name = format!("CharaFigure_{id}0.unity3d");
+        if self.base.is_none() {
+            return Ok(self.db.lock().map_err(|_| anyhow::anyhow!("asset index"))?
+                .query_row("SELECT EXISTS(SELECT 1 FROM files WHERE name=coalesce((SELECT hash FROM aliases WHERE name=?1),?1))", [&name], |r| r.get(0))?);
+        }
+        match self.resolve(&name) {
+            Ok(Some(path)) => Ok(path.is_file() && path.metadata()?.len() > 0),
+            Ok(None) => Ok(false),
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    fn needs_guide(&self, original: i64, alternate: i64) -> Result<bool> {
+        Ok(!self.figure_available(original)? && self.figure_available(alternate)?)
+    }
+}
+
+pub(super) fn use_alternate_guide(c: &Config, original: i64, alternate: i64) -> bool {
+    // Without an indexed map the absence of a named route is inconclusive.
+    c.assets
+        .route_map
+        .extension()
+        .is_some_and(|e| e == "sqlite")
+        && open_routes(c)
+            .and_then(|r| r.needs_guide(original, alternate))
+            .unwrap_or(false)
+}
+
+pub(super) fn attach(mut router: Router, c: &Config) -> Result<Router> {
+    let a = &c.assets;
+    let routes = Arc::new(open_routes(c)?);
     let prefix = a
         .index_route
         .strip_suffix("/AssetStorage.txt")
@@ -101,4 +143,42 @@ pub(super) fn attach(mut router: Router, c: &Config) -> Result<Router> {
         );
     }
     Ok(router)
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+    #[test]
+    fn guide_requires_missing_original_and_resolvable_alternate() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().canonicalize()?;
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE files(name TEXT PRIMARY KEY,overlay TEXT);CREATE TABLE aliases(name TEXT PRIMARY KEY,hash TEXT);INSERT INTO aliases VALUES('CharaFigure_110.unity3d','first'),('CharaFigure_220.unity3d','next');INSERT INTO files VALUES('next',NULL);")?;
+        let mut routes = Routes {
+            db: Mutex::new(db),
+            base: Some(dir.clone()),
+            overlay: dir.clone(),
+        };
+        assert!(!routes.needs_guide(11, 22)?);
+        std::fs::write(dir.join("next"), b"test")?;
+        assert!(routes.needs_guide(11, 22)?);
+        routes
+            .db
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO files VALUES ('first','original')", [])?;
+        assert!(routes.needs_guide(11, 22)?);
+        std::fs::write(dir.join("original"), b"test")?;
+        assert!(!routes.needs_guide(11, 22)?);
+        routes.base = None;
+        assert!(!routes.needs_guide(11, 22)?);
+        routes
+            .db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM files WHERE name='first'", [])?;
+        assert!(routes.needs_guide(11, 22)?);
+        assert!(!routes.needs_guide(11, 33)?);
+        Ok(())
+    }
 }

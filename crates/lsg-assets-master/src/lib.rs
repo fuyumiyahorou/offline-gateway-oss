@@ -584,7 +584,7 @@ pub fn cached_master_bytes(cache: &Path, plain: &[u8]) -> Result<PathBuf> {
     lsg_files::publish(temp.into_temp_path(), &path)?;
     Ok(path)
 }
-pub const HISTORY_VERSION_BASE: u64 = 2_124_000_000;
+pub const HISTORY_VERSION_BASE: u64 = 2_126_000_000;
 pub fn allocate_version(db: &mut rusqlite::Connection, identity: &Value, base: u64) -> Result<u64> {
     ensure!(
         [
@@ -593,6 +593,8 @@ pub fn allocate_version(db: &mut rusqlite::Connection, identity: &Value, base: u
             2121000000,
             2122000000,
             2_123_000_000,
+            2_124_000_000,
+            2_125_000_000,
             HISTORY_VERSION_BASE
         ]
         .contains(&base),
