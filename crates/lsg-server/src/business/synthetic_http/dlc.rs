@@ -741,18 +741,23 @@ fn frozen_encounter_rejects_stale_and_nonwinning_results() -> Result<()> {
 
 #[tokio::test]
 async fn native_bundle_routes_index_and_unplug() -> Result<()> {
-    check_native_routes(false).await
+    check_native_routes(false, false).await
 }
 
 #[tokio::test]
 async fn native_timeline_asset_routes_and_unplug() -> Result<()> {
-    check_native_routes(true).await
+    check_native_routes(true, false).await
 }
 
-async fn check_native_routes(media: bool) -> Result<()> {
+#[tokio::test]
+async fn signed_gate_reader_survives_restart_without_save_changes() -> Result<()> {
+    check_native_routes(false, true).await
+}
+
+async fn check_native_routes(media: bool, reader: bool) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    let (mut c, _) = registered(root).await?;
+    let (mut c, who) = registered(root).await?;
     fs::create_dir_all(&c.assets.root)?;
     c.assets.overlays = vec![c.assets.root.clone()];
     c.assets.route_map = root.join("routes.sqlite");
@@ -786,6 +791,18 @@ async fn check_native_routes(media: bool) -> Result<()> {
     let base =
         lsg_crypto_codec::encode_index(&format!("~{}\n{body}", crc32fast::hash(body.as_bytes())))?;
     fs::write(&c.assets.index, &base)?;
+    if reader {
+        let labels: Vec<_> = (0..24).map(|i| format!("Reader {i}")).collect();
+        fs::write(
+            overlay.join("overlay.json"),
+            serde_json::to_vec(&json!({
+                "index":digest(&base),"packs":{},"bundles":bundles,"gate_labels":labels,
+                "gate":{"1000301":[[1603000102,1800000]],"1008354":[[1694046901,1800001]],"19180001":[[94009601,1800002]]}
+            }))?,
+        )?;
+        c.business.story_assets = Some(overlay);
+        return exercise_reader(&c, &who).await;
+    }
     let mut additions = json!({});
     let mut input = source().parent().unwrap().join("demo-native");
     if media {
@@ -953,6 +970,132 @@ async fn signed_dlc_outcomes_without_account_rewards() -> Result<()> {
             usize::from(status == 1)
         );
         assert_eq!(before, current(&c)?);
+    }
+    Ok(())
+}
+
+// Seed only the disposable catalogue and WAL pair. Check both the client-visible
+// projection and persisted ledgers across a cold gateway restart.
+async fn exercise_reader(c: &Config, who: &Identity) -> Result<()> {
+    let pack = c.business.runtime_pack.as_ref().context("pack")?;
+    let db = Connection::open(pack.join("runtime_master.sqlite"))?;
+    for (table, extra) in [
+        (
+            "mstWar",
+            json!([{"id":9999},{"id":999900,"parentWarId":9999},{"id":19000000,"parentWarId":9999},
+            {"id":1000301,"name":"Russia","parentWarId":999900,"bannerId":301},
+            {"id":1008354,"name":"Interlude","parentWarId":999900,"bannerId":8354},
+            {"id":19180001,"name":"Moon","parentWarId":19002015,"bannerId":19180001}]),
+        ),
+        (
+            "mstQuest",
+            json!([{"id":1603000102,"name":"Main"},{"id":1694046901,"name":"Snow"},{"id":94009601,"name":"Moon"}]),
+        ),
+    ] {
+        let raw: Vec<u8> = db.query_row(
+            "SELECT data FROM canonical WHERE name=? AND part=0",
+            [table],
+            |r| r.get(0),
+        )?;
+        let mut records: Vec<Value> = rmp_serde::from_slice(&raw)?;
+        records.extend(extra.as_array().unwrap().iter().cloned());
+        db.execute(
+            "UPDATE canonical SET data=? WHERE name=? AND part=0",
+            rusqlite::params![rmp_serde::to_vec_named(&records)?, table],
+        )?;
+    }
+    drop(db);
+    let hot = c.runtime.saves.join("account-000000001.sqlite");
+    let cold = c.runtime.audit.join("account-000000001.sqlite");
+    let (mut db, mut audit) = lsg_store::open_pair(&hot, &cold)?;
+    let mut stage = tutorial_completion::stage(&db)?;
+    stage["parallel_story_replay"] = json!({"version":"offline-main-story-parallel-replay-v1",
+        "account":1,"chapters":{"100":{"round":1,"rounds":{"1":{"phases":{"1000001":1},"rewards":{"1000001/1":{"at":10}}}}}}});
+    let changes = json!({"userQuest":[{"userId":1,"questId":1000101,"questPhase":1,"clearNum":1},
+        {"userId":1,"questId":94009601,"questPhase":1,"clearNum":1}],
+        "userQuestRoute":[{"userId":1,"questId":1000101,"route":1}]});
+    let rev = revision(&db)?;
+    lsg_store::commit_operation(
+        &mut db,
+        rev,
+        changes.as_object().unwrap(),
+        &BTreeMap::from([(tutorial_completion::STAGE.into(), stage.to_string())]),
+        &BTreeMap::from([("history:cycle:7".into(), 3)]),
+        &json!({"fixture":"legacy"}),
+    )?;
+    lsg_store::flush_audit(&mut db, &mut audit)?;
+    drop((db, audit));
+    let snapshot = || -> Result<_> {
+        let db = lsg_store::readonly(&hot)?;
+        let cycle: i64 = db.query_row(
+            "SELECT v FROM counters WHERE k='history:cycle:7'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((
+            revision(&db)?,
+            lsg_store::state(&db)?,
+            tutorial_completion::stage(&db)?,
+            cycle,
+        ))
+    };
+    let before = snapshot()?;
+    assert_eq!(before.3, 3);
+    for pass in 0..2 {
+        let app = crate::router(c)?;
+        let wire = master(&app).await?;
+        let wars = rows(&wire, "mstWar")?;
+        assert!(
+            wars.iter()
+                .any(|w| w["id"] == 17500000 && w["parentWarId"] == 0)
+        );
+        assert!(!wars.iter().any(|w| w["id"] == 17500005));
+        for id in [999900, 19000000, 17500003, 17500004] {
+            assert!(
+                wars.iter()
+                    .any(|w| w["id"] == id && w["parentWarId"] == 17500000)
+            );
+        }
+        for (i, sid) in [1800000, 1800001, 1800002].into_iter().enumerate() {
+            let q = 1750000000 + i as i64;
+            assert!(rows(&wire, "mstQuest")?.iter().any(|r| r["id"] == q
+                && r["scriptQuestId"] == sid
+                && r["flag"] == 2
+                && r["giftId"] == 0
+                && r["actConsume"] == 0));
+            for table in ["mstQuestRelease", "mstStage"] {
+                assert!(!rows(&wire, table)?.iter().any(|r| r["questId"] == q));
+            }
+            for path in ["/battle/setupScenario", "/battle/scenario"] {
+                let mut fields = json!({"questId":q,"questPhase":1});
+                if path == "/battle/scenario" {
+                    fields["routeSelect"] = json!([1]);
+                }
+                let key = format!("read-{i}-{pass}-{path}");
+                let packet = {
+                    let mut req = super::super::request(who, path, fields, &key, false)?;
+                    req.headers_mut().insert("host", "localhost".parse()?);
+                    exchange(&app, req).await?
+                };
+                if path == "/battle/scenario" {
+                    assert_eq!(packet["response"][0]["success"]["rewardInfos"], json!([]));
+                }
+                for zone in ["updated", "replaced", "deleted"] {
+                    for table in [
+                        "userQuest",
+                        "userQuestRoute",
+                        "userItem",
+                        "userGame",
+                        "userSvt",
+                        "userEvent",
+                    ] {
+                        assert!(packet["cache"][zone].get(table).is_none());
+                    }
+                }
+            }
+        }
+        drop(app);
+        assert_eq!(snapshot()?, before);
     }
     Ok(())
 }
