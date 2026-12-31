@@ -10,6 +10,8 @@ use std::{collections::BTreeMap, fs};
 #[serde(deny_unknown_fields)]
 struct Overlay {
     #[serde(default)]
+    gate_art: bool,
+    #[serde(default)]
     gate_labels: Vec<String>,
     #[serde(default)]
     gate: crate::business::kaleidoscope::Chapters,
@@ -21,6 +23,7 @@ struct Overlay {
 }
 pub(crate) struct Assets {
     pub pin: String,
+    pub gate_art: bool,
     pub gate_labels: Vec<String>,
     pub gate: crate::business::kaleidoscope::Chapters,
     files: BTreeMap<String, Bytes>,
@@ -196,6 +199,7 @@ impl Assets {
         files.insert("AssetStorage.txt".into(), encoded.into());
         Ok(Some(Arc::new(Self {
             pin: hash(&raw),
+            gate_art: overlay.gate_art,
             gate: overlay.gate,
             gate_labels: overlay.gate_labels,
             files,

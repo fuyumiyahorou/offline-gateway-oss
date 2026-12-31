@@ -8,6 +8,8 @@ import re
 import tempfile
 from pathlib import Path
 
+from gate_art import IDS, LABELS, originals
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -41,6 +43,16 @@ def atlas(codec, payload, tiles):
     from PIL import Image
     env = codec.open("Banner/DownloadBanner", payload)
     pages = list(codec.pages(env))
+    # Replace only owned names, even when a prior year tile lives on an earlier page.
+    owned = {stem + str(key) for key in tiles if key in IDS
+             for stem in ("questboard_cap", "chaldea_category_")}
+    template = pages[-1][1]["mSprites"][0]
+    for page, content, _ in pages:
+        sprites = content["mSprites"]
+        keep = [s for s in sprites if s["name"] not in owned]
+        if len(keep) != len(sprites):
+            content["mSprites"] = keep
+            page.save_typetree(content)
     names = {s["name"] for _, tree, _ in pages for s in tree["mSprites"]}
     obj, tree, refs = pages[-1]
     textures = [ref.read() for ref in refs]
@@ -57,7 +69,7 @@ def atlas(codec, payload, tiles):
         for stem in ("questboard_cap", "chaldea_category_"):
             name = stem + str(war)
             require(name not in names, "duplicate sprite " + name)
-            row = dict.fromkeys(tree["mSprites"][0], 0)
+            row = dict.fromkeys(template, 0)
             row.update(name=name, x=x, y=y+height, width=450, height=134)
             tree["mSprites"].append(row)
     obj.save_typetree(tree)
@@ -80,7 +92,8 @@ def atlas(codec, payload, tiles):
     env.file.files[resource] = reader
     data = codec.pack("Banner/DownloadBanner", env)
     check = list(codec.pages(codec.open("Banner/DownloadBanner", data)))
-    require(check[-1][1]["mSprites"] == tree["mSprites"], "atlas verification")
+    require([t["mSprites"] for _, t, _ in check] == [t["mSprites"] for _, t, _ in pages],
+            "atlas verification")
     return data
 
 
@@ -136,7 +149,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
     input_level(1.0, bgm_gain_db)
     require(bgm_gain_db == 0 or audio_codec == "hca", "BGM attenuation requires HCA")
     from PIL import Image
-    tiles, additions, pins = {}, {}, {}
+    tiles, additions, pins = originals(), {}, {}
     images, routes, sounds, voice_banks = {}, {}, {}, {}
     for root in packs:
         manifest = json.loads((root/"dlc.json").read_bytes())
@@ -207,6 +220,8 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
     chapters = {}
     if gate_master:
         from kaleidoscope import compile_gate
+        if gate_labels is None:
+            gate_labels = LABELS
         chapters, scripts_by_id, art = compile_gate(codec, gate_master, gate_font, gate_labels)
         require(not (tiles.keys() & art.keys() or additions.keys() & scripts_by_id.keys()),
                 "gate collision")
@@ -249,7 +264,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
         for path, data in images.items():
             routes[path] = codec.name_hash(path)
             result[path] = bundle(codec, path, data)
-    manifest = dict(packs=pins, index=digest(index), additions=routes,
+    manifest = dict(gate_art=True, packs=pins, index=digest(index), additions=routes,
                     bundles={k: digest(data) for k, data in result.items()})
     if chapters:
         manifest["gate"] = chapters
@@ -287,8 +302,8 @@ if __name__ == "__main__":
     parser.add_argument("--gate-font", type=Path)
     parser.add_argument("--gate-labels", type=Path)
     args = parser.parse_args()
-    if len({bool(args.gate_master), bool(args.gate_font), bool(args.gate_labels)}) != 1:
-        parser.error("provide gate master, font and labels")
+    if (args.gate_font or args.gate_labels) and not args.gate_master:
+        parser.error("gate customization requires --gate-master")
     import story_resource_provider
     build(story_resource_provider, args.output, args.packs, dict(args.banner),
           experimental_audio=args.experimental_audio, hca_key_file=args.hca_key_file,

@@ -29,3 +29,11 @@ cargo test --workspace --release
 
 The tests generate their own records and databases. Keep private profiles outside this checkout.
 The original code and synthetic fixtures are distributed under the [MIT license](LICENSE).
+
+## Kaleidoscope Gate
+
+The [overlay builder](docs/STORY-DLC-SPEC.md#kaleidoscope-gate) includes
+30 original GPT-generated menu and year banners in `assets/gate`.
+Use your own base resources and provider to build a matching overlay.
+Reading a story leaves historical progress untouched. Finishing a family
+retires its pickups independently until it is reset or explicitly reopened.

@@ -70,8 +70,18 @@ try {
     Invoke-Checked "$tools\d8.bat" --min-api 28 --lib $platformJar --output . app.jar
     Invoke-Checked "$tools\aapt2.exe" link -I $platformJar --manifest AndroidManifest.xml -o base.apk
     Invoke-Checked jar u0f base.apk classes.dex lib/arm64-v8a/libgateway.so
+    $gate = "$root/assets/gate"
+    $hashes = Get-Content "$gate/sha256.json" -Raw | ConvertFrom-Json
+    New-Item -ItemType Directory -Path assets/gate -Force | Out-Null
+    foreach ($id in (17500000..17500005) + (17500012..17500023) + (19002015..19002026)) {
+        $file = "$id.png"
+        if ((Get-FileHash -LiteralPath "$gate/$file").Hash -ne $hashes.$file) {
+            throw "Gate artwork mismatch: $file"
+        }
+        Copy-Item -LiteralPath "$gate/$file" -Destination assets/gate
+    }
+    Invoke-Checked jar u0f base.apk assets/gate
     if ($AssetManifest) {
-        New-Item -ItemType Directory assets | Out-Null
         Copy-Item -LiteralPath $AssetManifest -Destination assets\asset-sync.tsv
         Invoke-Checked jar u0f base.apk assets/asset-sync.tsv
     }

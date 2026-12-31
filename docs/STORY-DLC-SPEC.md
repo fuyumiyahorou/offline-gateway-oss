@@ -595,16 +595,20 @@ master, language, script inventory, and base index as the gateway. Install
 Pillow and msgpack alongside the operator's existing resource provider.
 
 ```sh
-python scripts/story_overlay.py private/reader --gate-master runtime_master.sqlite --gate-font local.ttf --gate-labels titles.json
-python scripts/story_overlay.py private/reader-plus private/dlc/demo-native --gate-master runtime_master.sqlite --gate-font local.ttf --gate-labels titles.json
+python scripts/story_overlay.py private/reader --gate-master runtime_master.sqlite
+python scripts/story_overlay.py private/reader-plus private/dlc/demo-native --gate-master runtime_master.sqlite
 ```
 
-Supply a UTF-8 JSON array of 24 localized strings in order. The first six
-are the gate, main replay, historical events, main reader, event reader and
-DLC menu. The next six are parts I, 1.5, II, Ordeal Call, Main Interlude and
-After Story. Finish with the twelve year labels from 2015 through 2026.
-The local font must cover these titles. The geometric art generator draws
-each tile from scratch at three times its output resolution.
+The builder loads 30 original RGBA banners from assets/gate and verifies
+their SHA-256 values. It replaces the two sprite names for each owned ID
+on all pages and preserves other chapter sprites. Always build from the base
+index. Rebuild the overlay when upgrading or changing the DLC list.
+
+The six main part headings are rendered separately with Pillow 10.1 or newer.
+Optional --gate-labels titles.json accepts a UTF-8 array of 24 menu names
+(gate, replay, archive, main reader, event reader, DLC, six parts, years
+2015 through 2026). For localized part headings pass --gate-font local.ttf.
+Labels do not redraw the 30 originals.
 
 The provider adds two build-time methods. `script_names()` lists the local
 numeric AVG filenames including their .txt suffix. `read_scripts(ids)`

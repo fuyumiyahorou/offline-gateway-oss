@@ -309,7 +309,12 @@ impl Pack {
                         }
                     }
                 }
-                kaleidoscope::migrate(table, rows, &overlay, self.readers > 0)?;
+                kaleidoscope::migrate(
+                    table,
+                    rows,
+                    &overlay,
+                    self.readers > 0 || self.assets.as_ref().is_some_and(|a| a.gate_art),
+                )?;
                 if table == "mstWar" && self.readers > 0 {
                     let labels = &self.assets.as_ref().context("gate art")?.gate_labels;
                     kaleidoscope::localize(

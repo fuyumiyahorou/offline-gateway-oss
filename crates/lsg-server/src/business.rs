@@ -1062,6 +1062,11 @@ impl Gateway {
             interlude_gifts::recover_copies(&self.master, &mut next, &mut counters, at)?;
             full_routes::restore_special_privilege(&self.master, &mut next, at)?;
         }
+        if matches!(path, "/login/top" | "/home/top" | "/gacha/draw")
+            && self.config.business.historical_events
+        {
+            historical::reconcile(&self.master["_history"], &next, &mut counters);
+        }
         let active_pickups = if let Some(catalog) = &self.summon_catalog
             && matches!(path, "/login/top" | "/home/top" | "/gacha/draw")
         {
@@ -1967,6 +1972,20 @@ impl Gateway {
         {
             historical::activate(family, &mut counters)?;
         }
+        if !replay
+            && self.config.business.historical_events
+            && matches!(path, "/battle/result" | "/battle/scenario")
+            && next["userQuest"] != slot.tables["userQuest"]
+        {
+            let quest = if path == "/battle/scenario" {
+                Some(number(&fields, "questId")?)
+            } else {
+                slot.tables["battle"][0]["questId"].as_i64()
+            };
+            if let Some(id) = quest {
+                historical::settle(&self.master, id, &next, &mut counters);
+            }
+        }
         let mut started_replay = false;
         if !replay
             && (matches!(path, "/login/top" | "/home/top")
@@ -2309,6 +2328,9 @@ impl Gateway {
                     tutorial_completion::blank_stage(),
                 )
             };
+            if let Some(history) = self.pack.as_ref().and_then(|p| p.history.as_ref()) {
+                historical::reconcile(history, tables, &mut counts);
+            }
             let mut active = catalog.active(&self.master, tables, &mut counts, at)?;
             tutorial_gacha::include_pending(&mut active, &stage, tables, &counts);
             let weekly = catalog.weekly(scope as i64, at, &mut counts)?;

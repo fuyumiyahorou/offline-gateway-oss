@@ -750,7 +750,7 @@ fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Re
     if event > 0 && row["shopType"] == 1 {
         ensure!(
             row["payType"] == 6
-                && counts.get(&format!("{}{event}", lsg_store::history::PREFIX)) == Some(&1)
+                && historical::exchange_open(counts, event)
                 && list(master, "_history").any(|f| f["events"]
                     .as_array()
                     .is_some_and(|v| v.contains(&row["eventId"]))

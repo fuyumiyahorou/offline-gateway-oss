@@ -318,7 +318,17 @@ story_assets = "dlc/example/native"
 
 ### 仅供制作本地资源包时使用
 
-运行 `python scripts/replay_banners.py manifest.json pages-new.json`。输入 JSON 包含章节数组 `wars`（id、bannerId、parentWarId）、按纹理页分组的图片信息数组 `pages`（name、width、height 和原坐标）、入口编号 `root`、重玩章节编号偏移量 `offset` 和映射表 `overrides`（章节编号字符串对应已有图片名）。入口和缺少原图的章节需指定映射。工具只输出新图片信息，制包者还需写回图集并重建资源清单和路由索引。公开包不含游戏资源。
+Windows ZIP 自带 30 张原创 PNG，位于 `assets/gate`。需自备 `story_resource_provider`、Pillow 10.1+ 和 msgpack。
+
+1. 将 `runtime_master.sqlite` 替换为 BYO 主表名（含路径）。
+2. 解压 ZIP，运行
+
+   ```sh
+   python scripts/story_overlay.py reader --gate-master runtime_master.sqlite
+   ```
+
+3. 在 `[business]` 下配置 `story_assets = "reader"`，重启 BYO，再重启 App。
+4. Android 端也需 `reader`。APK 不含 BYO 图集。详见[Gate 指南](docs/STORY-DLC-SPEC.md#kaleidoscope-gate)。
 
 ## 构建 Android 手机伴侣 APK
 
@@ -465,7 +475,6 @@ Copy-Item .\dist\local-state-gateway-arm64-demo.apk "$kit\companion.apk"
 
 本次兼容修复按关卡资料核对七场个人战与一场变身战的掉落，变身前后重复出现的记录只按实际位置计算。另有四场限时讨伐改为通关对应前置关卡后个人可打一次，不需要联机或重置存档。原来排除的共享重复战仍然关闭。
 
-仅恢复主线重玩入口时，运行 `python scripts/replay_banners.py manifest.json output.json --restore-root SPRITE`。将 SPRITE 换成自备图集中原入口的独立精灵名。工具只改输出清单的两个入口别名，保留章节。还需由数据包制作者重新打包图集并更新索引和路由。程序不含图片，只有新版程序无法补回缺失的素材。
 
 ## 可选的发行包测试（仅供打包者使用）
 

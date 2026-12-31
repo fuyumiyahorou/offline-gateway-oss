@@ -1389,6 +1389,61 @@ fn gate_exchange_runtime_sweep() -> Result<()> {
 }
 #[cfg(feature = "runtime-audit")]
 #[test]
+fn history_pool_runtime_sweep() -> Result<()> {
+    let db = Arc::new(Mutex::new(Connection::open_with_flags(
+        std::env::var("GATE_AUDIT_DB")?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?));
+    let data: Value = read(&db, "meta", &"history")?;
+    let catalog: Option<summon_rules::Catalog> = read(&db, "meta", &"summon")?;
+    let catalog = catalog.context("summon catalog")?;
+    let fs = data.as_array().context("families")?;
+    let master = json!({"_history":data});
+    let mut mounted = 0;
+    for (i, f) in fs.iter().enumerate() {
+        let other = &fs[(i + 1) % fs.len()];
+        let mut c = BTreeMap::new();
+        historical::activate(f, &mut c)?;
+        let mut pools = vec![];
+        catalog.mount_history(&c, &mut pools)?;
+        mounted += usize::from(!pools.is_empty());
+        let mut progress: Vec<_> = rows(f, "quests")?
+            .iter()
+            .map(|q| json!({"questId":q["id"],"clearNum":1}))
+            .collect();
+        let last = progress.pop().context("no quests")?;
+        let before = c.clone();
+        historical::reconcile(&data, &json!({"userQuest":progress}), &mut c);
+        assert_eq!(c, before);
+        historical::activate(other, &mut c)?;
+        let quest = last["questId"].as_i64().context("settled quest")?;
+        progress.push(last);
+        let state = json!({"userQuest":progress});
+        let mut legacy = c.clone();
+        historical::reconcile(&data, &state, &mut legacy);
+        historical::settle(&master, quest, &state, &mut c);
+        assert_eq!(c, legacy);
+        for e in rows(f, "events")? {
+            assert_eq!(c[&format!("history:a2:{e}")], 0);
+        }
+        for e in rows(other, "events")? {
+            assert_eq!(c[&format!("history:a2:{e}")], 1);
+        }
+        let mut expected = BTreeMap::new();
+        historical::activate(other, &mut expected)?;
+        let mut remaining = vec![];
+        let mut wanted = vec![];
+        catalog.mount_history(&c, &mut remaining)?;
+        catalog.mount_history(&expected, &mut wanted)?;
+        assert_eq!(remaining, wanted);
+    }
+    println!("history families={} with pickups={mounted}", fs.len());
+    assert!(mounted > 0);
+    Ok(())
+}
+
+#[cfg(feature = "runtime-audit")]
+#[test]
 fn historical_exchange_runtime_sweep() -> Result<()> {
     let db = Arc::new(Mutex::new(Connection::open_with_flags(
         std::env::var("GATE_AUDIT_DB")?,

@@ -334,6 +334,8 @@ mod tests {
         migrate("mstWar", &mut base, &add["mstWar"], true)?;
         assert_eq!(base[0]["id"], REPLAY);
         assert_eq!(base[1]["id"], HISTORY);
+        assert_eq!(base[0]["bannerId"], ROOT + 1);
+        assert_eq!(base[1]["bannerId"], ROOT + 2);
         assert!(base[..2].iter().all(|r| r["parentWarId"] == ROOT));
         assert_eq!(base[2]["parentWarId"], 9999);
         assert_eq!(

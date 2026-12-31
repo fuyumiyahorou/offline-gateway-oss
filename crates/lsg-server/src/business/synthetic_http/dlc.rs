@@ -1022,13 +1022,25 @@ async fn exercise_reader(c: &Config, who: &Identity) -> Result<()> {
         rev,
         changes.as_object().unwrap(),
         &BTreeMap::from([(tutorial_completion::STAGE.into(), stage.to_string())]),
-        &BTreeMap::from([("history:cycle:7".into(), 3)]),
+        &BTreeMap::from([
+            ("history:cycle:7".into(), 3),
+            ("history:a2:7".into(), 1),
+            ("history:a2:8".into(), 0),
+        ]),
         &json!({"fixture":"legacy"}),
     )?;
     lsg_store::flush_audit(&mut db, &mut audit)?;
     drop((db, audit));
     let snapshot = || -> Result<_> {
         let db = lsg_store::readonly(&hot)?;
+        for (id, expected) in [(7, 1), (8, 0)] {
+            let value: i64 = db.query_row(
+                "SELECT v FROM counters WHERE k=?",
+                [format!("history:a2:{id}")],
+                |r| r.get(0),
+            )?;
+            assert_eq!(value, expected);
+        }
         let cycle: i64 = db.query_row(
             "SELECT v FROM counters WHERE k='history:cycle:7'",
             [],

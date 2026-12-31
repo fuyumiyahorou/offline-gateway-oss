@@ -129,10 +129,12 @@ fn history_protocol() -> Result<()> {
             tx.execute_batch("ROLLBACK TO failed_inventory; RELEASE failed_inventory")?;
             assert!(f.progress(&tx)?.is_empty());
             let first = f.clear(&tx, run, q, &grants, &inventory)?;
+            assert!(!active()?.contains(&pool.gacha_id));
             assert_eq!(preview, first);
             assert_eq!(first, grants[..if idx == 0 { 2 } else { 1 }]);
             assert!(f.clear(&tx, run, q, &grants, &inventory).is_err());
             let round = f.reset(&tx, run)?;
+            assert!(active()?.contains(&pool.gacha_id));
             assert!(f.reset(&tx, run).is_err());
             assert!(f.progress(&tx)?.is_empty());
             assert!(f.clear(&tx, run, q, &grants, &inventory).is_err());
@@ -149,6 +151,11 @@ fn history_protocol() -> Result<()> {
                 );
             }
         }
+        assert_eq!(active()?, [1, 2, 3, 4]);
+        for f in &families {
+            f.activate(&tx, true)?;
+        }
+        assert_eq!(active()?.iter().filter(|id| **id == 90).count(), 1);
         for (i, f) in families.iter().enumerate() {
             f.activate(&tx, false)?;
             let remaining = active()?;

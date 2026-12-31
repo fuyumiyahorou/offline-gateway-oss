@@ -1,6 +1,14 @@
 import unittest
 from kaleidoscope import sections, join, race_teams, race_variant
-from gate_art import BASE, SUBTITLES
+from gate_art import IDS, LABELS, originals, part_tiles
+from story_overlay import atlas
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import story_overlay
 
 
 class GateTests(unittest.TestCase):
@@ -27,9 +35,88 @@ class GateTests(unittest.TestCase):
         self.assertEqual(join([b"[skip false]Scene[end]"]), b"Scene[end]")
 
     def test_art(self):
-        self.assertEqual(BASE, 17500000)
-        self.assertEqual(len(SUBTITLES), 24)
-        self.assertEqual(len(set(SUBTITLES)), 12)
+        art = originals()
+        self.assertEqual(len(art), 30)
+        self.assertEqual(set(art), set(IDS))
+        self.assertEqual(len({im.tobytes() for im in art.values()}), 30)
+        parts = part_tiles(None, LABELS)
+        self.assertEqual(set(parts), set(range(17500006, 17500012)))
+        self.assertFalse(art.keys() & parts.keys())
+
+    def test_default_reader_with_and_without_mounted_pack(self):
+        import msgpack
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            db = root / "master.sqlite"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE canonical(name TEXT, part INTEGER, data BLOB)")
+            for table, rows in {
+                "mstWar": [{"id": 19180001, "parentWarId": 19002015}],
+                "mstSpot": [{"id": 6, "warId": 19180001}],
+                "mstQuest": [{"id": 94009602, "name": "Test", "priority": 2,
+                              "spotId": 6, "scriptQuestId": 0}],
+                "mstEventScript": []
+            }.items():
+                conn.execute("INSERT INTO canonical VALUES(?,0,?)", (table, msgpack.packb(rows)))
+            conn.commit()
+            conn.close()
+            pack = root / "pack"
+            (pack / "avg").mkdir(parents=True)
+            ir = dict(native={}, pack_id="test", war_id=1810000000, scenes=[])
+            files = {"story.json": json.dumps(ir).encode(), "avg/0190000010.txt": b"[end]"}
+            for path, data in files.items():
+                (pack / path).write_bytes(data)
+            hashes = {path: story_overlay.digest(data) for path, data in files.items()}
+            (pack / "dlc.json").write_text(json.dumps(dict(enabled=True, sha256=hashes)))
+            codec = NS(script_names=lambda: ["9400960210.txt"],
+                       read_scripts=lambda ids: [(sid, b"[end]") for sid in ids],
+                       index=lambda: b"base", bundles=lambda: {"Banner/DownloadBanner": b"base"})
+            for reader, dlc in [(True, False), (True, True), (False, True)]:
+                dest = root / f"out-{reader}-{dlc}"
+                with patch("story_overlay.scripts", return_value={}), patch(
+                        "story_overlay.atlas", return_value=b"atlas") as atlas_call:
+                    story_overlay.build(codec, dest, [pack] if dlc else [],
+                                        {"test": Path(__file__).resolve().parents[1] / "assets/gate" / "17500000.png"} if dlc else {},
+                                        gate_master=db if reader else None)
+                art = atlas_call.call_args.args[-1]
+                self.assertTrue(set(IDS) <= art.keys())
+                self.assertEqual(len(art), 30 + 6*reader + dlc)
+                overlay = json.loads((dest / "overlay.json").read_bytes())
+                self.assertTrue(overlay["gate_art"])
+                self.assertEqual("gate" in overlay, reader)
+                self.assertEqual("test" in overlay["packs"], dlc)
+
+    def test_atlas_replaces_owned_sprites_across_pages(self):
+        def texture(offset):
+            tex = NS(m_TextureFormat=50, m_Width=2048, m_Height=144,
+                     m_StreamData=NS(offset=offset, size=3), save=Mock())
+            return NS(read=lambda: tex)
+
+        names = {prefix+str(i) for i in IDS
+                 for prefix in ("questboard_cap", "chaldea_category_")}
+        pages = [(Mock(), {"mSprites": [{"name": n} for n in names]}, []),
+                 (Mock(), {"mSprites": [{"name": "questboard_cap19002015"},
+                                        {"name": "chapter"}]}, [texture(0), texture(3)])]
+        env = NS(file=NS(files={"page.resS": NS(bytes=b"abcdef", flags=0)}))
+        planes = []
+        codec = NS(open=lambda *_: env, pages=lambda _: pages,
+                   reader=lambda data: NS(bytes=data), pack=lambda *_: b"ok",
+                   compress=lambda im, *_: planes.append(im) or b"abc")
+        art = originals()
+        self.assertEqual(atlas(codec, b"base", art), b"ok")
+        rows = [s for _, page, _ in pages for s in page["mSprites"]]
+        self.assertCountEqual([s["name"] for s in rows], [*names, "chapter"])
+        for key, im in art.items():
+            a, b = [next(s for s in rows if s["name"] == prefix+str(key))
+                    for prefix in ("questboard_cap", "chaldea_category_")]
+            x, y = a["x"], a["y"]-144
+            self.assertEqual((a["x"], a["y"]), (b["x"], b["y"]))
+            box = (x, y, x+450, y+134)
+            self.assertEqual(planes[0].crop(box).convert("RGB").tobytes(), im.convert("RGB").tobytes())
+            self.assertEqual(planes[1].crop(box).getchannel("R").tobytes(), im.getchannel("A").tobytes())
+        pages[-1][1]["mSprites"].append({"name":"questboard_cap777"})
+        with self.assertRaisesRegex(ValueError, "duplicate sprite"):
+            atlas(codec, b"base", {777: art[17500000]})
 
     def test_race_inventory_preserves_team_order_across_rounds(self):
         events = []

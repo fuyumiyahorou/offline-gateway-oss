@@ -120,6 +120,76 @@ pub(super) fn activate(f: &Value, counts: &mut BTreeMap<String, i64>) -> Result<
     Ok(())
 }
 
+// The pack enumerates the replay track, including narrative-only quests.
+// "finale" on a node contains extra gifts, not a family completion flag.
+fn complete(f: &Value, cleared: &BTreeSet<i64>) -> bool {
+    f["quests"].as_array().is_some_and(|quests| {
+        !quests.is_empty()
+            && quests
+                .iter()
+                .all(|q| q["id"].as_i64().is_some_and(|id| cleared.contains(&id)))
+    })
+}
+
+fn clears(tables: &Value) -> BTreeSet<i64> {
+    tables["userQuest"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["clearNum"].as_i64().is_some_and(|n| n > 0))
+        .filter_map(|r| r["questId"].as_i64())
+        .collect()
+}
+
+pub(super) fn exchange_open(counts: &BTreeMap<String, i64>, event: i64) -> bool {
+    counts.get(&format!("{PREFIX}{event}")) == Some(&1)
+        || counts.get(&format!("history:shop:{event}")) == Some(&1)
+}
+
+pub(super) fn reconcile(families: &Value, tables: &Value, counts: &mut BTreeMap<String, i64>) {
+    if !counts
+        .range(PREFIX.to_owned()..)
+        .take_while(|(key, _)| key.starts_with(PREFIX))
+        .any(|(_, v)| *v == 1)
+    {
+        return;
+    }
+    let cleared = clears(tables);
+    for f in families.as_array().into_iter().flatten() {
+        close_complete(f, &cleared, counts);
+    }
+}
+
+pub(super) fn settle(
+    master: &Value,
+    quest: i64,
+    tables: &Value,
+    counts: &mut BTreeMap<String, i64>,
+) {
+    if let Some(f) = family(master, quest) {
+        close_complete(f, &clears(tables), counts);
+    }
+}
+
+fn close_complete(f: &Value, cleared: &BTreeSet<i64>, counts: &mut BTreeMap<String, i64>) {
+    if !complete(f, cleared) || counts.get(&format!("history:reopened:{}", f["id"])) == Some(&1) {
+        return;
+    }
+    for event in f["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+    {
+        let key = format!("{PREFIX}{event}");
+        if counts.get(&key) == Some(&1) {
+            // Existing event exchanges used the same switch as the pickup.
+            counts.insert(format!("history:shop:{event}"), 1);
+            counts.insert(key, 0);
+        }
+    }
+}
+
 // Before removing legacy clears, preserve the four consumable elemental
 // fragments from mstGift. A spent fragment no longer appears in inventory.
 fn reset_progress(t: &Value, f: &Value, counts: &mut BTreeMap<String, i64>) -> Result<Value> {
@@ -145,6 +215,10 @@ fn reset_progress(t: &Value, f: &Value, counts: &mut BTreeMap<String, i64>) -> R
 pub(super) fn manage(slot: &mut Slot, f: &Value, rev: i64, action: &str) -> Result<()> {
     let mut counts = slot.counters.clone();
     activate(f, &mut counts)?;
+    // An explicit reopen on an already cleared save is intentional. A reset
+    // starts a new cycle and restores automatic closing for that cycle.
+    let reopened = action == "history_activate" && complete(f, &clears(&slot.tables));
+    counts.insert(format!("history:reopened:{}", f["id"]), i64::from(reopened));
     let mut changed = Map::new();
     if action == "history_reset" {
         if let Some(ids) = f["refresh"].as_array() {
@@ -355,4 +429,100 @@ fn recruitment_and_authored_copies_are_independent() -> Result<()> {
 
 pub(super) fn can_display(domain: &str, gift: &Value) -> bool {
     domain != "history" || gift["type"] != 9
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    fn families() -> Value {
+        json!([{"id":1,"events":[10,11],"quests":[{"id":94000001},{"id":94000002}]},
+               {"id":2,"events":[12],"quests":[{"id":94000003}]}])
+    }
+
+    fn pools(counts: &BTreeMap<String, i64>) -> Result<Vec<i64>> {
+        let catalog: summon_rules::Catalog = serde_json::from_value(json!({
+            "format":"","master_sha256":"","definition_sha256":"","chapter_policy_sha256":"",
+            "b_entries":[],"chapter_pools":{},"event_pools":{"10":[1],"11":[2],"12":[3]},
+            "pools": (1..4).map(|id|json!({"gacha_id":id,"variant_key":"","pickup_target_svt_id":id,"category_weights":{},"cards":[]})).collect::<Vec<_>>()
+        }))?;
+        let mut active = vec![];
+        catalog.mount_history(counts, &mut active)?;
+        Ok(active)
+    }
+
+    #[test]
+    fn completion_closes_only_that_family_and_preserves_exchange() -> Result<()> {
+        let fs = families();
+        let mut c = BTreeMap::new();
+        activate(&fs[0], &mut c)?;
+        assert_eq!(pools(&c)?, [1, 2]);
+        let mut t = json!({"userQuest":[{"questId":94000001,"clearNum":1},{"questId":94000002,"clearNum":0,"questPhase":1}]});
+        reconcile(&fs, &t, &mut c);
+        assert_eq!(pools(&c)?, [1, 2]);
+        activate(&fs[1], &mut c)?;
+        assert_eq!(pools(&c)?, [1, 2, 3]);
+        t["userQuest"][1]["clearNum"] = json!(1);
+        let master = json!({"_history":fs});
+        let mut stale = t.clone();
+        rows_mut(&mut stale, "userQuest")?.push(json!({"questId":94000003,"clearNum":1}));
+        settle(&master, 94000002, &stale, &mut c);
+        assert_eq!(pools(&c)?, [3]);
+        assert!(exchange_open(&c, 10) && exchange_open(&c, 11));
+        let snapshot = c.clone();
+        reconcile(&fs, &t, &mut c);
+        assert_eq!(snapshot, c);
+        Ok(())
+    }
+
+    #[test]
+    fn persisted_legacy_clear_reopens_and_resets_independently() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = super::super::tests::fixture(root.path())?;
+        let fs = families();
+        let f = &fs[0];
+        let load =
+            || -> Result<Slot> { Gateway::load_slots(&config)?.pop().context("fixture slot") };
+        let mut slot = load()?;
+        let changes = json!({"userQuest":[{"questId":94000001,"clearNum":1},{"questId":94000002,"clearNum":1},{"questId":94000003,"clearNum":0}]});
+        let mut counts = slot.counters.clone();
+        activate(f, &mut counts)?;
+        let rev = revision(&slot.hot)?;
+        lsg_store::commit_operation(
+            &mut slot.hot,
+            rev,
+            changes.as_object().unwrap(),
+            &BTreeMap::new(),
+            &counts,
+            &json!({"kind":"test"}),
+        )?;
+        drop(slot);
+        let mut slot = load()?;
+        assert_eq!(pools(&slot.counters)?, [1, 2]);
+        reconcile(&fs, &slot.tables, &mut slot.counters);
+        assert!(pools(&slot.counters)?.is_empty());
+        let rev = revision(&slot.hot)?;
+        lsg_store::commit_operation(
+            &mut slot.hot,
+            rev,
+            &Map::new(),
+            &BTreeMap::new(),
+            &slot.counters,
+            &json!({"kind":"login"}),
+        )?;
+        drop(slot);
+        let mut slot = load()?;
+        assert!(pools(&slot.counters)?.is_empty());
+        let rev = revision(&slot.hot)?;
+        manage(&mut slot, f, rev, "history_activate")?;
+        reconcile(&fs, &slot.tables, &mut slot.counters);
+        assert_eq!(pools(&slot.counters)?, [1, 2]);
+        let rev = revision(&slot.hot)?;
+        manage(&mut slot, f, rev, "history_reset")?;
+        assert_eq!(slot.tables["userQuest"], json!([changes["userQuest"][2]]));
+        assert_eq!(pools(&slot.counters)?, [1, 2]);
+        reconcile(&fs, &changes, &mut slot.counters);
+        assert!(pools(&slot.counters)?.is_empty());
+        Ok(())
+    }
 }

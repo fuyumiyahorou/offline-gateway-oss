@@ -129,7 +129,16 @@ Back up saves and assets, update the stopped gateway, then log in and return hom
 
 Blank banners require a matching local atlas, storage manifest and route index. Restart the gateway and client after updating them. The executable contains no artwork.
 
-For pack builders, run `python scripts/replay_banners.py manifest.json pages-new.json`. Supply JSON containing wars (id, bannerId, parentWarId), pages (arrays of sprites with name, width, height and coordinates), root (menu ID), offset (replay chapter ID delta) and overrides (string chapter IDs mapped to existing sprite names for the root and missing sources). Import the resulting page arrays into your atlas and regenerate both indexes. The tool only produces metadata.
+The Windows archive includes 30 original banners under `assets/gate`. With your
+own compatible resource provider, Pillow 10.1+ and msgpack, run
+`python scripts/story_overlay.py reader --gate-master runtime_master.sqlite`
+from the unpacked directory. Use a fresh output directory. Set
+`business.story_assets` to that directory and restart the gateway and client.
+Use the matching overlay for Android too. The APK alone cannot rebuild a
+local atlas. See [the gate guide](docs/STORY-DLC-SPEC.md#kaleidoscope-gate).
+
+Historical pickups close when all quests in the family are cleared. Reset
+to replay. Reading a story leaves progress and pickups unchanged.
 
 ## Build the Android companion APK
 
@@ -215,5 +224,3 @@ Additional locale and fixture keys
 `Boss alternate`, `Boss localized`, `Challenge alternate`, `Login bonus alternate`, `Series alternate`, `Total alternate`, `Temporary actor field`, `No active battle alternate`, `No battle to resume. alternate`, `Catalog changed alternate`, `Return to the title to refresh. alternate`, `Story reward alternate`, `Item <id>`.
 
 This update uses the existing encounter catalog for seven personal battles and one transformation battle. It reconciles the aggregate item counts against the native enemy roles, without counting alternate forms twice. A separate group of four archived raids is restricted to one clear per account after the corresponding prerequisite. Shared repeat encounters stay closed. No save reset is required.
-
-To restore only the replay menu, run `python scripts/replay_banners.py manifest.json output.json --restore-root SPRITE`. Use a distinct sprite already in your own atlas. This updates the two root aliases in metadata only. Repack the atlas and refresh its index and routes before syncing. Chapter sprites are preserved. No artwork is bundled.

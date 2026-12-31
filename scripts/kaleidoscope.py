@@ -1,5 +1,6 @@
 """Build a read-only story catalogue from a BYO runtime and its local script list."""
 from collections import defaultdict
+from contextlib import closing
 import re
 import sqlite3
 
@@ -106,8 +107,8 @@ def race_variant(data, choice):
 
 def compile_gate(codec, master, font, labels):
     import msgpack
-    from gate_art import tiles
-    with sqlite3.connect(master.resolve().as_uri()+"?mode=ro&immutable=1", uri=True) as db:
+    from gate_art import part_tiles
+    with closing(sqlite3.connect(master.resolve().as_uri()+"?mode=ro&immutable=1", uri=True)) as db:
         def table(name):
             data = db.execute("SELECT data FROM canonical WHERE name=? ORDER BY part", (name,))
             return msgpack.unpackb(b"".join(row[0] for row in data), strict_map_key=False)
@@ -142,4 +143,4 @@ def compile_gate(codec, master, font, labels):
             suffix = f"首名 {choice}" if choice else "非首名"
             chapters[war].append(dict(team=team, variant=choice, script=script,
                                       title=f"{name} · {suffix}"))
-    return chapters, additions, tiles(font, labels)
+    return chapters, additions, part_tiles(font, labels)

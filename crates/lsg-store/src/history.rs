@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "history_menu.rs"]
 mod menu;
-pub use menu::{Banner, HistoryMenu, YearMenu, navigation};
+pub use menu::{HistoryMenu, YearMenu, navigation};
 
 #[derive(Debug, Clone)]
 pub struct Family {
@@ -56,13 +56,18 @@ impl Family {
             params![self.id, enabled],
             |r| r.get(0),
         )?;
+        self.set_pools(tx, enabled)?;
+        Ok(cycle)
+    }
+
+    fn set_pools(&self, tx: &Transaction<'_>, enabled: bool) -> Result<()> {
         for event in &self.events {
             tx.execute(
                 "INSERT INTO counters(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
                 params![format!("{PREFIX}{event}"), enabled],
             )?;
         }
-        Ok(cycle)
+        Ok(())
     }
 
     pub fn reset(&self, tx: &Transaction<'_>, cycle: i64) -> Result<i64> {
@@ -76,6 +81,7 @@ impl Family {
             )? == 1,
             "inactive or stale reset"
         );
+        self.set_pools(tx, true)?;
         Ok(next)
     }
 
@@ -137,6 +143,13 @@ impl Family {
             {
                 awards.push(*g);
             }
+        }
+        // Keep the family active for reset. Only its summon switches expire.
+        if self
+            .quests
+            .is_subset(&self.progress(tx)?.into_iter().collect())
+        {
+            self.set_pools(tx, false)?;
         }
         Ok(awards)
     }

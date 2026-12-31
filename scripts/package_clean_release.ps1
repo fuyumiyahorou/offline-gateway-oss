@@ -180,8 +180,12 @@ ROOT = Path.cwd()
 SAMPLE = "config.example.toml"
 BINARY = "lsg-server.exe" if os.name == "nt" else "lsg-server"
 DOCUMENTS = [SAMPLE, "labels.example.json", "LICENSE", "COMPATIBILITY-AND-NON-AFFILIATION.md",
-             "BYO-SETUP.md", "BYO-SETUP.zh-CN.md", "scripts/replay_banners.py",
+             "BYO-SETUP.md", "BYO-SETUP.zh-CN.md", "docs/STORY-DLC-SPEC.md",
+             "scripts/story_overlay.py", "scripts/story_sound.py", "scripts/story_images.py",
+             "scripts/kaleidoscope.py", "scripts/gate_art.py", "assets/gate/sha256.json",
              "android/Sync-Assets.ps1", "android/Sync-Assets.cmd"]
+GATE = {f"assets/gate/{key}.png" for key in
+        (*range(17500000, 17500006), *range(17500012, 17500024), *range(19002015, 19002027))}
 MANIFEST = "RELEASE-MANIFEST.json"
 
 
@@ -193,9 +197,13 @@ def source():
     require(not run("git", "status", "--porcelain", "--untracked-files=all"), "dirty checkout")
     commit = run("git", "rev-parse", "HEAD")
     paths = run("git", "ls-tree", "-rz", "--name-only", commit).rstrip("\0").split("\0")
+    require(GATE.union(DOCUMENTS) <= set(paths), "missing release inputs")
+    hashes = json.loads(Path("assets/gate/sha256.json").read_bytes())
+    require(set(hashes) == {Path(p).name for p in GATE} and all(
+        sha(Path(p).read_bytes()) == hashes[Path(p).name] for p in GATE), "gate art digest mismatch")
     for path in paths:
         require(Path(path).is_file() and not Path(path).is_symlink()
-                and (path in {"android/AndroidManifest.xml", "android/Main.java", "android/Host.java",
+                and (path in GATE or path in {"android/AndroidManifest.xml", "android/Main.java", "android/Host.java",
                               "android/AssetSync.java", "android/Sync-Assets.cmd",
                               "scripts/hca/Encoder.csproj", "scripts/hca/Program.cs",
                               "crates/lsg-server/src/business/battle_runtime/phases.rules",
@@ -257,7 +265,7 @@ def build():
     require(len(executables) == 1 and executables[0].name == BINARY, "unexpected executable")
     files, rows = inventory(full, filtered, compiled, sysroot)
     files[BINARY] = executables[0].read_bytes()
-    for name in DOCUMENTS:
+    for name in DOCUMENTS + sorted(GATE):
         files[name] = Path(name).read_bytes()
     for base in (ROOT, cargo_home, Path.home()):
         for encoding in ("utf-8", "utf-16le"):
