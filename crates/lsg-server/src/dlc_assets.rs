@@ -388,7 +388,7 @@ fn mount_media(
                 let occupied:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM aliases WHERE name=?1 OR hash=?2 UNION ALL SELECT 1 FROM files WHERE name=?2)",[&alias,f],|r|r.get(0))?;
                 ensure!(
                     !occupied
-                        && matches!(
+                        && (matches!(
                             key.split('/').next(),
                             Some(
                                 "Bg" | "Servants"
@@ -397,7 +397,7 @@ fn mount_media(
                                     | "NarrowFigure"
                                     | "NoblePhantasm"
                             )
-                        ),
+                        ) || is_weapon_effect(&key)),
                     "expansion route collision"
                 );
             }
@@ -437,4 +437,27 @@ fn mount_media(
         *body = merged;
     }
     Ok(pin)
+}
+
+fn is_weapon_effect(key: &str) -> bool {
+    key.strip_prefix("Effect/weapon/").is_some_and(|id| {
+        id.parse::<i32>()
+            .is_ok_and(|n| n > 0 && n.to_string() == id)
+    })
+}
+
+#[test]
+fn only_numbered_weapon_effects_are_admitted() {
+    assert!(is_weapon_effect("Effect/weapon/9910"));
+    for key in [
+        "Effect/weapon/",
+        "Effect/weapon/01",
+        "Effect/weapon/0",
+        "Effect/weapon/-3",
+        "Effect/weapon/2/sub",
+        "Effect/other/9",
+        "Effect/weapon/2147483648",
+    ] {
+        assert!(!is_weapon_effect(key));
+    }
 }
