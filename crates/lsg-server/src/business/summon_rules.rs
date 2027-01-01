@@ -43,6 +43,8 @@ pub struct Catalog {
     pub b_entries: Vec<DeckEntry>,
     pub chapter_pools: BTreeMap<String, Vec<i64>>,
     pub event_pools: BTreeMap<String, Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expansion_pools: Vec<i64>,
     pub pools: Vec<Pool>,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -437,6 +439,13 @@ impl Catalog {
             }
         }
         self.mount_history(counters, &mut result)?;
+        for &id in &self.expansion_pools {
+            ensure!(
+                !result.contains(&id),
+                "expansion pool overlaps active catalog"
+            );
+            result.push(id);
+        }
         keys.sort();
         Ok((result, keys))
     }

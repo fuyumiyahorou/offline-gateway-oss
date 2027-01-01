@@ -19,10 +19,8 @@ pub fn check_byo(config: &Config) -> Result<()> {
         .runtime_pack
         .as_ref()
         .context("--check-byo requires business.runtime_pack")?;
-    let db = Arc::new(Mutex::new(Connection::open_with_flags(
-        dir.join("runtime_master.sqlite"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?));
+    let (conn, _) = expansion::open(config, dir)?;
+    let db = Arc::new(Mutex::new(conn));
     let h: Header = read(&db, "meta", &"header")?;
     ensure!(
         h.format == 3 && h.lang == config.language.profile && h.mode == config.business.economy,
@@ -205,6 +203,7 @@ pub struct Header {
     tables: Vec<String>,
     panel: BTreeMap<i64, (i64, i64)>,
 }
+mod expansion;
 mod projection;
 pub fn repair_display(name: &str, rows: &mut Value, war: &Value) -> Result<()> {
     match name {
@@ -498,13 +497,12 @@ impl Pack {
         })
     }
     pub(super) fn load(config: &Config, dir: &Path) -> Result<Gateway> {
-        let conn = Connection::open_with_flags(
-            dir.join("runtime_master.sqlite"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        conn.execute_batch("PRAGMA cache_size=-512; PRAGMA query_only=ON")?;
+        let (conn, expansion) = expansion::open(config, dir)?;
         let db = Arc::new(Mutex::new(conn));
-        let h: Header = read(&db, "meta", &"header")?;
+        let mut h: Header = read(&db, "meta", &"header")?;
+        if let Some(pin) = expansion {
+            h.projection["story_expansion"] = json!(pin);
+        }
         ensure!(
             h.format == 3 && h.lang == config.language.profile && h.mode == config.business.economy,
             "runtime profile mismatch"
