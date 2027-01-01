@@ -10,6 +10,7 @@ struct Manifest {
     story: String,
     base: String,
     delta: String,
+    media: Option<String>,
     servant: i64,
     pool: i64,
     pickup: i64,
@@ -146,6 +147,12 @@ pub(super) fn open(config: &Config, dir: &Path) -> Result<(Connection, Option<St
             hash(&base)? == m.base,
             "base changed: rebuild story expansion and recheck IDs"
         );
+        if let Some(expected) = &m.media {
+            ensure!(
+                hash(&local("media.json")?)? == *expected,
+                "asset manifest mismatch"
+            );
+        }
         reserve(&conn, &m)?;
         let delta = local("delta.sqlite")?;
         ensure!(hash(&delta)? == m.delta, "story expansion digest");

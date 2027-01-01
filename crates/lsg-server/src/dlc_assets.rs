@@ -227,13 +227,14 @@ impl Assets {
             files.insert(filename, bytes);
         }
         ensure!(pending.is_empty(), "unknown asset overlay");
+        let pin = mount_media(c, &base, &db, &mut body, &mut files, hash(&raw))?;
         let encoded = lsg_crypto_codec::encode_index(&format!(
             "~{}\n{body}",
             crc32fast::hash(body.as_bytes())
         ))?;
         files.insert("AssetStorage.txt".into(), encoded.into());
         Ok(Some(Arc::new(Self {
-            pin: hash(&raw),
+            pin,
             gate_art: overlay.gate_art,
             gate: overlay.gate,
             gate_labels: overlay.gate_labels,
@@ -292,4 +293,148 @@ impl Assets {
             })),
         )
     }
+}
+
+#[derive(Deserialize)]
+struct Media {
+    index: String,
+    routes: BTreeMap<String, Route>,
+}
+#[derive(Deserialize)]
+struct Route {
+    file: String,
+    sha256: String,
+    line: String,
+    replace: bool,
+    size: usize,
+}
+fn mount_media(
+    c: &Config,
+    base: &[u8],
+    db: &Connection,
+    body: &mut String,
+    files: &mut BTreeMap<String, Bytes>,
+    mut pin: String,
+) -> Result<String> {
+    for story in &c.business.story_mounts {
+        let Some(parent) = story.parent() else {
+            continue;
+        };
+        let root = parent
+            .join("expansion")
+            .join(story.file_name().context("missing story name")?);
+        if !root.try_exists()? {
+            continue;
+        }
+        let root = root.canonicalize()?;
+        ensure!(
+            root.starts_with(parent.canonicalize()?),
+            "expansion escaped package"
+        );
+        let read = |name: &str| -> Result<Vec<u8>> {
+            let path = root.join(name).canonicalize()?;
+            ensure!(path.starts_with(&root), "escaped expansion file");
+            Ok(fs::read(path)?)
+        };
+        let manifest: serde_json::Value = serde_json::from_slice(&read("manifest.json")?)?;
+        let Some(expected) = manifest.get("media") else {
+            continue;
+        };
+        let raw = read("media.json")?;
+        let digest = hash(&raw);
+        ensure!(expected.as_str() == Some(digest.as_str()), "media digest");
+        let media: Media = serde_json::from_slice(&raw)?;
+        ensure!(media.index == hash(base), "media base changed");
+        pin = hash(format!("{pin}{digest}").as_bytes());
+        let mut changes = BTreeMap::new();
+        for (key, row) in media.routes {
+            let f = &row.file;
+            ensure!(
+                f.len() == 44
+                    && f.ends_with(".bin")
+                    && f.as_bytes()[..40].iter().all(u8::is_ascii_hexdigit),
+                "bad expansion filename"
+            );
+            let fields: Vec<_> = row.line.split(',').collect();
+            ensure!(
+                !row.line.chars().any(char::is_control)
+                    && (5..=6).contains(&fields.len())
+                    && fields[0] == "1"
+                    && fields[4] == key
+                    && key.split('/').all(|s| !s.is_empty()
+                        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')),
+                "bad expansion entry"
+            );
+            let alias = format!("{}.unity3d", key.replace('/', "_"));
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM aliases WHERE name=? AND hash=?)",
+                [&alias, f],
+                |r| r.get(0),
+            )?;
+            if row.replace {
+                ensure!(
+                    exists
+                        && matches!(
+                            key.as_str(),
+                            "SummonBanners/DownloadSummonBanner"
+                                | "Faces/DownloadFace"
+                                | "EquipFaces/DownloadEquipFace"
+                                | "FaceBattle/DownloadFaceBattle"
+                                | "Coins/DownloadCoin"
+                        ),
+                    "unexpected shared atlas"
+                );
+            } else {
+                let occupied:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM aliases WHERE name=?1 OR hash=?2 UNION ALL SELECT 1 FROM files WHERE name=?2)",[&alias,f],|r|r.get(0))?;
+                ensure!(
+                    !occupied
+                        && matches!(
+                            key.split('/').next(),
+                            Some(
+                                "Bg" | "Servants"
+                                    | "CharaFigure"
+                                    | "CharaGraph"
+                                    | "NarrowFigure"
+                                    | "NoblePhantasm"
+                            )
+                        ),
+                    "expansion route collision"
+                );
+            }
+            let blob = read(&format!("media/{f}"))?;
+            ensure!(
+                blob.len() == row.size
+                    && fields[2] == row.size.to_string()
+                    && fields[3] == crc32fast::hash(&blob).to_string()
+                    && hash(&blob) == row.sha256,
+                "invalid expansion asset"
+            );
+            let data = Bytes::from(blob);
+            ensure!(
+                files.insert(alias, data.clone()).is_none()
+                    && files.insert(f.clone(), data).is_none(),
+                "conflicting story media"
+            );
+            changes.insert(key, row);
+        }
+        let mut merged = String::with_capacity(body.len());
+        for line in body.lines() {
+            if let Some(k) = line.split(',').nth(4)
+                && let Some(row) = changes.remove(k)
+            {
+                ensure!(row.replace, "existing expansion key");
+                merged.push_str(&row.line);
+            } else {
+                merged.push_str(line);
+            }
+            merged.push('\n');
+        }
+        for row in changes.values() {
+            ensure!(!row.replace, "missing shared atlas");
+            merged.push_str(&row.line);
+            merged.push('\n');
+        }
+        *body = merged;
+    }
+    Ok(pin)
 }
