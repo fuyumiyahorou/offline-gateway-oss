@@ -203,7 +203,7 @@ pub struct Header {
     tables: Vec<String>,
     panel: BTreeMap<i64, (i64, i64)>,
 }
-mod expansion;
+pub(super) mod expansion;
 mod projection;
 pub fn repair_display(name: &str, rows: &mut Value, war: &Value) -> Result<()> {
     match name {
@@ -541,6 +541,16 @@ impl Pack {
             native_rows["mstStage"] = json!([]);
         }
         let assets = crate::dlc_assets::Assets::load(config, dlc.as_deref())?;
+        for entry in Gateway::published_slots(config)? {
+            let hot = Connection::open_with_flags(
+                &entry.hot,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            expansion::validate_dependency(
+                metadata(&hot, expansion::REQUIRED)?.as_deref(),
+                &h.projection["story_expansion"],
+            )?;
+        }
         let slots = Gateway::load_slots(config)?;
         let active_slot = if config.assets.micro
             && !slots.is_empty()
@@ -758,6 +768,37 @@ fn load_free_prerequisites(db: &Shared, map: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn skill_keys_sql(expanded: bool) -> &'static str {
+    if expanded {
+        "SELECT id FROM main.records WHERE kind='mstSkill' UNION SELECT id FROM addon.records WHERE kind='mstSkill'"
+    } else {
+        "SELECT id FROM records WHERE kind='mstSkill'"
+    }
+}
+
+#[test]
+fn skill_keys_cover_overrides_additions_and_unmounted_accounts() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE records(kind TEXT,id BLOB,payload BLOB,PRIMARY KEY(kind,id));
+        INSERT INTO records VALUES ('mstSkill',x'01',x'00'),('other',x'02',x'00');",
+    )?;
+    let keys = |expanded| -> Result<Vec<Vec<u8>>> {
+        let mut st = db.prepare(skill_keys_sql(expanded))?;
+        let mut ids = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
+        ids.sort();
+        Ok(ids)
+    };
+    assert_eq!(keys(false)?, vec![vec![1u8]]);
+    db.execute_batch("ATTACH DATABASE ':memory:' AS addon;
+        CREATE TABLE addon.records(kind TEXT,id BLOB,payload BLOB,PRIMARY KEY(kind,id)) WITHOUT ROWID;
+        INSERT INTO addon.records VALUES ('mstSkill',x'01',x'10'),('mstSkill',x'03',x'01'),('other',x'04',x'00');")?;
+    assert_eq!(keys(true)?, vec![vec![1u8], vec![3u8]]);
+    Ok(())
+}
+
 fn query_group(db: &Shared, table: &str, ids: impl IntoIterator<Item = i64>) -> Result<Value> {
     let db = db.lock().map_err(|_| anyhow::anyhow!("pack unavailable"))?;
     let mut query = db.prepare_cached("SELECT payload FROM records WHERE kind=? AND id=?")?;
@@ -786,7 +827,11 @@ impl Pack {
         Ok(map)
     }
     pub(super) fn restore_calls(&self, battle: &mut Value) -> Result<()> {
-        let entry = read(&self.db, "battle_catalog_entries", &("history", 94087920, 5, 0))?;
+        let entry = read(
+            &self.db,
+            "battle_catalog_entries",
+            &("history", 94087920, 5, 0),
+        )?;
         history_calls::restore(&entry, battle)
     }
     pub(super) fn draw(&self, gid: i64, pickup: i64) -> Result<Value> {
@@ -972,7 +1017,10 @@ impl Gateway {
             let db =
                 p.db.lock()
                     .map_err(|_| anyhow::anyhow!("pack unavailable"))?;
-            let mut stmt = db.prepare_cached("SELECT id FROM records WHERE kind='mstSkill'")?;
+            // Listing keys needs no payload precedence lookup. Probing an attached
+            // WITHOUT ROWID table with large payloads once per base ID is very slow.
+            let mut stmt =
+                db.prepare_cached(skill_keys_sql(!p.identity["story_expansion"].is_null()))?;
             stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?
                 .map(|row| Ok(rmp_serde::from_slice::<i64>(&row?)?))
                 .collect::<Result<Vec<_>>>()?

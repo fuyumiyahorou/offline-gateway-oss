@@ -587,7 +587,8 @@ pub(super) fn gains(
                 required.len() == 1 && required[0].as_i64().is_some_and(|v| v > 0),
                 "quest bond trait predicate unsupported"
             );
-            let q = battle["questId"].clone();
+            // Permanent daily aliases share the original phase traits and rewards.
+            let q = quest_catalog::source(n(battle, "questId")?);
             let overrides: Vec<_> = master["mstQuestPhaseIndividuality"]
                 .as_array()
                 .into_iter()

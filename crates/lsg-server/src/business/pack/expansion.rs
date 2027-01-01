@@ -110,7 +110,7 @@ fn validate(conn: &Connection, m: &Manifest) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn open(config: &Config, dir: &Path) -> Result<(Connection, Option<String>)> {
+pub(super) fn open(config: &Config, dir: &Path) -> Result<(Connection, Option<Value>)> {
     let base = dir.join("runtime_master.sqlite");
     let conn = Connection::open_with_flags(&base, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut pin = None;
@@ -175,8 +175,76 @@ pub(super) fn open(config: &Config, dir: &Path) -> Result<(Connection, Option<St
         ",
         )?;
         validate(&conn, &m)?;
-        pin = Some(m.delta);
+        pin = Some(
+            json!({"delta":m.delta,"key":[story.file_name().and_then(|n| n.to_str()).context("story name")?,m.servant,m.pool,m.pickup,m.collateral,m.extra]}),
+        );
     }
     conn.execute_batch("PRAGMA cache_size=-512; PRAGMA query_only=ON")?;
     Ok((conn, pin))
+}
+
+pub(crate) const REQUIRED: &str = "story:required-expansion-v1";
+
+pub(crate) fn validate_dependency(saved: Option<&str>, mounted: &Value) -> Result<()> {
+    if let Some(raw) = saved {
+        let key: Value = serde_json::from_str(raw)?;
+        ensure!(
+            key.is_array() && mounted["key"] == key,
+            "save requires its original story expansion; remount the matching pack before loading"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn dependency(mounted: &Value, state: &Value) -> Result<Option<String>> {
+    let Some(key) = mounted.get("key") else {
+        return Ok(None);
+    };
+    let svt = key[1].as_i64().context("expansion servant")?;
+    let gid = key[2].as_i64().context("expansion pool")?;
+    let used = |table: &str, field: &str, id: i64| {
+        state[table]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r[field] == id))
+    };
+    if [
+        "userSvt",
+        "userSvtCollection",
+        "userSvtCoin",
+        "userSvtStorage",
+    ]
+    .iter()
+    .any(|t| used(t, "svtId", svt))
+        || used("userGacha", "gachaId", gid)
+        || used("userGachaDrawLog", "gachaId", gid)
+        || used("userPresentBox", "objectId", svt)
+    {
+        return Ok(Some(serde_json::to_string(key)?));
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod dependencies {
+    use super::*;
+    #[test]
+    fn only_referenced_packs_bind_a_save() -> Result<()> {
+        let pack = json!({"key":["sample",11,12,13,14,15],"delta":"old"});
+        assert_eq!(dependency(&pack, &json!({"userSvt":[{"svtId":42}]}))?, None);
+        for state in [
+            json!({"userSvt":[{"svtId":11}]}),
+            json!({"userSvtCollection":[{"svtId":11}]}),
+            json!({"userGacha":[{"gachaId":12}]}),
+            json!({"userSvtCoin":[{"svtId":11}]}),
+        ] {
+            let saved = dependency(&pack, &state)?.context("reference")?;
+            validate_dependency(Some(&saved), &json!({"key":pack["key"],"delta":"upgraded"}))?;
+            assert!(validate_dependency(Some(&saved), &Value::Null).is_err());
+            assert!(
+                validate_dependency(Some(&saved), &json!({"key":["other",11,12,13,14,15]}))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
 }

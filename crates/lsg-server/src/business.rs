@@ -66,8 +66,8 @@ mod gacha;
 mod grand;
 mod historical;
 mod history;
-pub mod history_wave;
 mod history_calls;
+pub mod history_wave;
 pub mod interlude_gifts;
 mod inventory;
 pub(crate) mod kaleidoscope;
@@ -2104,7 +2104,22 @@ impl Gateway {
         native_packet::validate_success(&success)?;
         let mut changed = Map::new();
         trace.mark("business-complete");
-        if (!is_read || started_replay || next != slot.tables || counters != slot.counters)
+        let mut migrate_expansion = false;
+        if !replay
+            && let Some(pack) = &self.pack
+            && let Some(binding) =
+                pack::expansion::dependency(&pack.identity["story_expansion"], &next)?
+            && metadata(&slot.hot, pack::expansion::REQUIRED)?.is_none()
+            && (!is_read || path == "/login/top")
+        {
+            meta.insert(pack::expansion::REQUIRED.into(), binding);
+            migrate_expansion = true;
+        }
+        if (!is_read
+            || started_replay
+            || migrate_expansion
+            || next != slot.tables
+            || counters != slot.counters)
             && !replay
         {
             for (name, value) in next.as_object().context("account tables")? {
