@@ -67,6 +67,7 @@ mod grand;
 mod historical;
 mod history;
 pub mod history_wave;
+mod history_calls;
 pub mod interlude_gifts;
 mod inventory;
 pub(crate) mod kaleidoscope;
@@ -1054,6 +1055,12 @@ impl Gateway {
                 at,
                 coordinate.as_ref(),
             )?;
+            if let Some(pack) = &self.pack
+                && let Some(battle) = payload["cache"]["replaced"]["battle"].get_mut(0)
+                && history_calls::missing(battle)
+            {
+                pack.restore_calls(battle)?;
+            }
             if self.config.language.profile == "zh_CN"
                 && payload["response"][0]["fail"]["action"] == "invalid_battle"
             {

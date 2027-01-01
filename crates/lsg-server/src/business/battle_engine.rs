@@ -3765,6 +3765,7 @@ impl Engine {
         }
         if kind == "history" {
             historical::project_defeat_objective(entry, &mut battle)?;
+            history_calls::restore(entry, &mut battle)?;
         }
         let difficulty = battle_display::difficulty(&mut battle, &self.difficulty)?;
         let (qp_bonus, sources) = battle_rewards::compiled_bound(

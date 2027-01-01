@@ -785,6 +785,10 @@ impl Pack {
         }
         Ok(map)
     }
+    pub(super) fn restore_calls(&self, battle: &mut Value) -> Result<()> {
+        let entry = read(&self.db, "battle_catalog_entries", &("history", 94087920, 5, 0))?;
+        history_calls::restore(&entry, battle)
+    }
     pub(super) fn draw(&self, gid: i64, pickup: i64) -> Result<Value> {
         let mut result = self.tables("mstSvtCoin")?;
         result["mstGachaExtraGift"] = self.group("mstGachaExtraGift", [gid])?;
