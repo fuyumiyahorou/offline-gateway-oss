@@ -1056,7 +1056,7 @@ impl Gateway {
                 coordinate.as_ref(),
             )?;
             if let Some(pack) = &self.pack
-                && let Some(battle) = payload["cache"]["replaced"]["battle"].get_mut(0)
+                && let Some(battle) = payload.pointer_mut("/cache/replaced/battle/0")
                 && history_calls::missing(battle)
             {
                 pack.restore_calls(battle)?;

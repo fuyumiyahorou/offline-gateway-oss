@@ -82,7 +82,7 @@ pub(super) fn restore(entry: &Value, b: &mut Value) -> Result<()> {
             a[k] = json!(
                 rows(&r["classPassive"], k)?
                     .iter()
-                    .map(|v| &v["id"])
+                    .map(|v| v.get("id").unwrap_or(v))
                     .collect::<Vec<_>>()
             );
         }
