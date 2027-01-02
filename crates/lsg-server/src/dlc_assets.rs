@@ -21,6 +21,41 @@ struct Overlay {
     #[serde(default)]
     additions: BTreeMap<String, String>,
 }
+/// Optional locally compiled reader. A combined bundle is specific to one exact native overlay.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReaderOverlay {
+    native: String,
+    gate: crate::business::kaleidoscope::Chapters,
+    gate_labels: Vec<String>,
+    bundles: BTreeMap<String, String>,
+}
+impl ReaderOverlay {
+    fn apply(self, overlay: &mut Overlay, expected: &str) -> Result<()> {
+        ensure!(
+            self.native == expected
+                && !self.gate.is_empty()
+                && overlay.gate.is_empty()
+                && overlay.gate_art,
+            "reader overlay mismatch"
+        );
+        ensure!(
+            self.bundles.len() == 3
+                && [
+                    "Banner/DownloadBanner",
+                    "ScriptActionEncrypt/01",
+                    "ScriptActionEncrypt/ScriptFileList"
+                ]
+                .iter()
+                .all(|k| self.bundles.contains_key(*k) && overlay.bundles.contains_key(*k)),
+            "reader must replace exactly the script pair and atlas"
+        );
+        overlay.bundles.extend(self.bundles);
+        overlay.gate = self.gate;
+        overlay.gate_labels = self.gate_labels;
+        Ok(())
+    }
+}
 pub(crate) struct Assets {
     pub pin: String,
     pub gate_art: bool,
@@ -66,11 +101,31 @@ impl Assets {
             Ok(fs::read(file)?)
         };
         let raw = read("overlay.json")?;
-        let overlay: Overlay = serde_json::from_slice(&raw)?;
+        let mut overlay: Overlay = serde_json::from_slice(&raw)?;
+        let mut identity = hash(&raw);
+        let parent = c.assets.index.parent().context("index directory")?;
+        let reader = parent.join("reader").join(&identity);
+        let reader_root = if !auto && c.byo.layout.is_some() && reader.try_exists()? {
+            let dir = reader.canonicalize()?;
+            let manifest = dir.join("reader.json").canonicalize()?;
+            ensure!(
+                dir.starts_with(parent.canonicalize()?) && manifest.starts_with(&dir),
+                "external reader"
+            );
+            let bytes = fs::read(manifest)?;
+            let extra: ReaderOverlay = serde_json::from_slice(&bytes)?;
+            extra.apply(&mut overlay, &identity)?;
+            identity = hash(&bytes);
+            Some(dir)
+        } else {
+            None
+        };
         let art_only = packs.is_empty() && overlay.gate.is_empty();
         if auto {
             ensure!(
-                art_only && overlay.gate_art && overlay.packs.is_empty(),
+                overlay.gate_art
+                    && overlay.packs.is_empty()
+                    && (art_only || c.byo.layout.is_some()),
                 "expected menu-only overlay"
             );
         }
@@ -157,7 +212,13 @@ impl Assets {
                     && !filename.starts_with('.'),
                 "bad asset filename"
             );
-            let blob = read(&alias)?;
+            let blob = if let Some(dir) = &reader_root {
+                let path = dir.join(&alias).canonicalize()?;
+                ensure!(path.starts_with(dir), "external reader file");
+                fs::read(path)?
+            } else {
+                read(&alias)?
+            };
             ensure!(hash(&blob) == pin, "invalid bundle digest {name}");
             let size = blob.len().to_string();
             let crc = crc32fast::hash(&blob).to_string();
@@ -227,7 +288,7 @@ impl Assets {
             files.insert(filename, bytes);
         }
         ensure!(pending.is_empty(), "unknown asset overlay");
-        let pin = mount_media(c, &base, &db, &mut body, &mut files, hash(&raw))?;
+        let pin = mount_media(c, &base, &db, &mut body, &mut files, identity)?;
         let encoded = lsg_crypto_codec::encode_index(&format!(
             "~{}\n{body}",
             crc32fast::hash(body.as_bytes())
@@ -480,5 +541,29 @@ fn only_numbered_weapon_effects_are_admitted() {
         "Effect/weapon/2147483648",
     ] {
         assert!(!is_weapon_effect(key));
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    #[test]
+    fn reader_requires_exact_native_manifest_and_bundle_set() -> Result<()> {
+        let mut base: Overlay = serde_json::from_str(
+            r#"{"gate_art":true,"index":"","packs":{},"bundles":{"Banner/DownloadBanner":"a","ScriptActionEncrypt/01":"b","ScriptActionEncrypt/ScriptFileList":"c"}}"#,
+        )?;
+        let reader = || {
+            serde_json::from_str::<ReaderOverlay>(
+                r#"{"native":"pin","gate":{"1":[[2,3]]},"gate_labels":[],"bundles":{"Banner/DownloadBanner":"d","ScriptActionEncrypt/01":"e","ScriptActionEncrypt/ScriptFileList":"f"}}"#,
+            )
+        };
+        assert!(reader()?.apply(&mut base, "other").is_err());
+        let mut malformed = reader()?;
+        malformed.bundles.insert("unexpected".into(), "x".into());
+        assert!(malformed.apply(&mut base, "pin").is_err());
+        reader()?.apply(&mut base, "pin")?;
+        assert_eq!(base.bundles["Banner/DownloadBanner"], "d");
+        assert!(reader()?.apply(&mut base, "pin").is_err());
+        Ok(())
     }
 }

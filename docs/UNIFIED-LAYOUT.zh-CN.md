@@ -78,3 +78,7 @@ companion_port = 36472
 ### 自动化复验
 
 `python scripts/verify_unified.py 网关路径 隔离测试根目录 外部主库路径` 只用于停服后的可丢弃副本。测试根目录需有空文件 .disposable-test，子目录 patchcase 放含资源路由的补丁、无 DLC，case 放完整三段式扩展和已有依赖的测试存档。各自用短配置指向同一外部主库所在底座。脚本临时改名并复原测试模块，断言补丁回退、卸载拒绝、复挂成功及主库和存档哈希不变。禁止在玩家目录运行。
+
+### 原生阅读补充包
+
+完整图集可另外提供纯剧情阅读。制作方在 AssetStorage.txt 同级目录下建立 reader/<原生 overlay.json 的 SHA-256>/，放入 reader.json 和重新合成的三个资源文件。清单以 native 绑定原始清单摘要，gate 保存阅读目录，gate_labels 提供 24 个标签，bundles 只允许横幅、脚本 01 和脚本列表，必须逐个提供新摘要。原 DLC 文件无需改动。无扩展时可使用同级 gate-art 下的独立阅读包。更换底座或图集后应重新生成，并用 --check-layout 核对 readers 数量。
