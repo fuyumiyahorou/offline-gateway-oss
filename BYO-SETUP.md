@@ -4,8 +4,10 @@
 
 1. Extract the Windows package into a folder called `gateway`. Place your compatible, lawfully supplied `data` folder beside it. The ZIP and companion do not include a game client, private data, keys or saves. Supported client builds are 2.139.3 / 501 and 2.142.1 / 508.
 2. Keep `data/base` read-only. Add official updates under `patches`, modifications under `mods` and complete expansions under `dlc`, all within `data`. Global credentials belong in `data/keys`. Expansion-local media keys can live in the expansion’s own `keys` folder. Install the matching shared atlas for the selected language, rules and expansion set.
-3. Run `gateway/Start-BYO.cmd`. Open the local panel and use Mod 管理器 to enable, reorder and review conflicts. Later mods win when editing the same field. Save and restart the client.
+3. Run `gateway/Start-BYO.cmd`. Open the local panel and use Mod 管理器 to enable, reorder and review conflicts. Later mods win when editing the same field. Save and restart the client. Saving writes the order and switches to `[mods]` in the root `config.toml`. Without that section, the gateway reads the legacy `data/mods_order.json`. The old file is kept for rollback.
 4. The optional root `config.toml` defaults to `economy = "超懒狗"`. Other choices are `原版` and `懒狗`. To inspect data run `gateway/lsg-server.exe --root . --check-byo` and `gateway/lsg-server.exe --root . --check-layout`. Keep the entire `saves` tree together and back it up with the server stopped.
+
+The five-layer layout discovers the installed gate and corridor by default. The optional `fsn` module is off unless `fsn = true` is set under `[dlc]` in the root `config.toml`. Stop the gateway and back up saves before switching. Install the exact combined assets for the enabled set. A save that references this expansion requires it to be enabled again. Restart the gateway and client after changes.
 
 ## Source builds
 
@@ -53,3 +55,5 @@ Use a trusted kit for the installed package and signing key. The generic host ba
 The script updates the APK in place if needed, exports the state tree to `$HOME\LocalGatewayBackups`, verifies every SHA-256 digest, pushes only pending assets and checks state again. Keep backups private. Repeating the operation still backs up state. Do not uninstall, clear data or change profiles. On an unexpected baseline, obtain the matching kit. Files are replaced individually, so after interruption leave the service stopped and rerun the same kit before starting it.
 
 For kit builders, add `-AssetManifest path\to\asset-sync.tsv` to the Android build command, bump the Cargo release version and reuse the installed signing key. Each UTF-8 row has three tab-separated fields in order, old lowercase SHA-256 (or a dash for an absent file), new lowercase SHA-256 and relative path. Use only bin, txt and sqlite files under assets/ or input/assets/. Package the resulting signed APK as companion.apk beside Sync-Assets.ps1, Sync-Assets.cmd and the matching relative asset tree. The APK pins the manifest. For the demo, pass `-Package org.example.localstategateway.demo` to the PowerShell script. See the [worked demo](BYO-SETUP.zh-CN.md#手机资源一键增量同步). Never commit private kits.
+
+New valid subfolders under `data/mods` and `data/dlc` load automatically on restart, except for FSN. Explicit switches take priority. Under `[dlc]`, use the folder name as a boolean key. Invalid modules and unavailable combinations are skipped. Review `--check-layout` for skipped entries. Always back up saves before changing dependencies.

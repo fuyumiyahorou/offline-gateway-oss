@@ -600,12 +600,9 @@ fn split_gate_requires_one_explicit_language_and_package_set() -> Result<()> {
         fs::create_dir_all(&folder)?;
         fs::write(folder.join("dlc.json"), "{}")?;
     }
-    assert!(
-        Config::load(&cfg)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("module-a")
+    assert_eq!(
+        Config::load(&cfg)?.business.story_assets,
+        Some(standalone.clone())
     );
     let combined = gate.join("combined/zh_CN/offline_boosted/module-a+module-b/native");
     fs::create_dir_all(&combined)?;
@@ -614,12 +611,59 @@ fn split_gate_requires_one_explicit_language_and_package_set() -> Result<()> {
     assert_eq!(full.business.story_mounts.len(), 2);
     assert_eq!(full.business.story_assets, Some(combined));
     fs::write(&cfg, "language = \"ja_JP\"")?;
-    assert!(
-        Config::load(&cfg)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("ja_JP")
-    );
+    assert!(Config::load(&cfg)?.business.story_assets.is_none());
+    Ok(())
+}
+
+#[test]
+fn public_layout_opts_in_to_fsn_before_resolving_the_overlay() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cfg = tmp.path().join("config.toml");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(data.join("base"))?;
+    let dlc = data.join("dlc");
+    let combined = dlc.join("kaleidoscope-gate/combined/zh_CN/offline_boosted");
+    let basic = combined.join("nameless-corridor/native");
+    let full = combined.join("fsn+nameless-corridor/native");
+    let chapter = dlc.join("nameless-corridor/chapter");
+    fs::create_dir_all(&chapter)?;
+    fs::write(chapter.join("dlc.json"), "{}")?;
+    fs::create_dir_all(&full)?;
+    fs::write(full.join("overlay.json"), "{}")?;
+    fs::write(&cfg, "enable_fsn = true")?;
+    assert!(Config::load(&cfg)?.business.story_assets.is_none());
+    let extra = dlc.join("fsn/chapter");
+    fs::create_dir_all(&extra)?;
+    fs::write(extra.join("dlc.json"), "{}")?;
+    fs::remove_file(&cfg)?;
+    assert!(Config::load(&cfg)?.business.story_assets.is_none());
+    fs::create_dir_all(&basic)?;
+    fs::write(basic.join("overlay.json"), "{}")?;
+    for text in [None, Some("enable_fsn = false")] {
+        if let Some(text) = text {
+            fs::write(&cfg, text)?;
+        }
+        let default = Config::load(&cfg)?;
+        assert_eq!(default.business.story_assets.as_ref(), Some(&basic));
+        assert_eq!(
+            default.business.story_mounts,
+            std::slice::from_ref(&chapter)
+        );
+        assert!(!default.byo.dlc_media_keys.contains_key(&dlc.join("fsn")));
+    }
+    fs::write(&cfg, "enable_fsn = true")?;
+    let enabled = Config::load(&cfg)?;
+    assert_eq!(enabled.business.story_assets, Some(full.clone()));
+    assert_eq!(enabled.business.story_mounts, [extra, chapter]);
+    fs::write(&cfg, "[dlc]\nfsn=true\nnameless-corridor=true")?;
+    assert_eq!(Config::load(&cfg)?.business.story_assets, Some(full));
+    fs::create_dir_all(dlc.join("broken"))?;
+    fs::write(&cfg, "[dlc]\nfsn=false")?;
+    let partial = Config::load(&cfg)?;
+    assert_eq!(partial.business.story_assets, Some(basic));
+    assert_eq!(partial.byo.skipped_dlc, ["broken"]);
+    fs::write(&cfg, "[dlc]\nkaleidoscope-gate=false")?;
+    assert!(Config::load(&cfg)?.business.story_assets.is_none());
+    assert!(enabled.byo.dlc_media_keys.contains_key(&dlc.join("fsn")));
     Ok(())
 }

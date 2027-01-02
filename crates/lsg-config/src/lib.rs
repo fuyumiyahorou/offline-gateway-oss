@@ -1,6 +1,7 @@
 //! Explicit external mounts. No inferred sibling repositories or device access.
 mod layout;
 use anyhow::{Result, ensure};
+pub use layout::{ModEntry, mod_order, with_mod_order};
 use serde::Deserialize;
 use std::{
     net::IpAddr,
@@ -516,6 +517,12 @@ impl std::fmt::Debug for Codec {
 pub struct Byo {
     #[serde(skip)]
     pub layout: Option<PathBuf>,
+    #[serde(skip)]
+    pub layout_config: Option<PathBuf>,
+    #[serde(skip)]
+    pub active_dlc: Vec<String>,
+    #[serde(skip)]
+    pub skipped_dlc: Vec<String>,
     #[serde(skip)]
     pub split_gate: bool,
     #[serde(skip)]

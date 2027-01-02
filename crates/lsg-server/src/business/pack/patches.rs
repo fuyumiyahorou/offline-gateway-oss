@@ -26,6 +26,7 @@ struct Asset {
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
     pub(crate) mod_routes: std::collections::BTreeSet<String>,
+    pub(crate) skipped_mods: BTreeMap<String, String>,
     pub(crate) mods: Vec<String>,
     pub(crate) economy: BTreeMap<String, i64>,
     pub(crate) files: BTreeMap<String, Bytes>,

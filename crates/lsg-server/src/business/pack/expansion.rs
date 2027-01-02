@@ -186,11 +186,11 @@ pub(super) fn open_order(
     } else {
         patches::Layer::default()
     };
-    if let Some(root) = &config.byo.layout {
+    if config.byo.layout.is_some() {
         if let Some(plan) = requested {
             plan.apply(&conn, &mut layer, config)?
         } else {
-            mods::Plan::scan(root)?.apply(&conn, &mut layer, config)?
+            mods::Plan::scan(config)?.auto_apply(&conn, &mut layer, config)?
         }
     }
     if let Some(manifest) = mounted {

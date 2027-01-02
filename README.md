@@ -6,6 +6,8 @@
 
 ## 第一次使用
 
+公开版默认加载已安装的万华镜和无记名回廊，跳过 `data/dlc/fsn`。要启用 FSN，请先停服备份 `saves`，装齐扩展和匹配的组合，在根目录 `config.toml` 的 `[dlc]` 下设置 `fsn = true`，再重启网关和游戏。关闭时改为 `false`。已经依赖扩展的存档需要恢复匹配的扩展才能加载。
+
 1. 新建一个运行目录，在里面建 `gateway`，把 Windows ZIP 解压进去。确认能直接看到 `gateway/Start-BYO.cmd` 和 `gateway/lsg-server.exe`。
 2. 将配套的 `data` 放在 `gateway` 旁边。当中应有底座 `base` 和凭据 `keys`。官方热更放 `patches`，修改放 `mods`，扩展放 `dlc`。存档由网关在同级的 `saves` 管理。
 3. 双击 `Start-BYO.cmd`，等待服务就绪，再打开配套客户端。支持 2.139.3 / 501 与 2.142.1 / 508。默认超懒狗，无需填写路径。想切换规则，参见[一行配置](config.unified.example.toml)。

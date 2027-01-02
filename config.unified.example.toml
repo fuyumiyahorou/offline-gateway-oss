@@ -1,2 +1,13 @@
 # 原版 / 懒狗 / 超懒狗。默认超懒狗。
 economy = "超懒狗"
+
+# 子目录名就是开关名。新安装的有效 Mod 和 DLC 自动加载，公开版 FSN 默认关闭。
+# 切换前先停服备份存档，并准备好对应的组合资源。
+[dlc]
+kaleidoscope-gate = true
+nameless-corridor = true
+fsn = false
+
+# Mod 管理器保存后自动写入以下设置。首次使用请保持注释，兼容旧版排序。
+# [mods]
+# order = [{ id = "example", enabled = false }]

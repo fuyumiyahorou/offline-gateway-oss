@@ -99,6 +99,7 @@ function drawMods(){
  })
  const alerts=byId("conflicts");alerts.className=conflicts.length?"warn":""
  alerts.replaceChildren(node("h3",conflicts.length?"字段冲突 · 后加载者生效":"未检测到冲突"))
+ for(const [id,reason] of Object.entries(catalog.skipped||{}))alerts.append(node("p","已跳过 "+id+" · "+reason,"warn"))
  const names=new Map(mods.map(m=>[m.id,m.name+" ("+m.id+")"]))
  for(const c of conflicts){
   const line=node("p","")

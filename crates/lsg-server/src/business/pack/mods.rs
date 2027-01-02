@@ -4,12 +4,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
 
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Entry {
-    id: String,
-    enabled: bool,
-}
+use lsg_config::ModEntry as Entry;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -44,6 +39,8 @@ pub(crate) struct Plan {
     items: BTreeMap<String, Item>,
     order: Vec<Entry>,
     revision: String,
+    original: Option<String>,
+    skipped: BTreeMap<String, String>,
 }
 fn local(root: &Path, file: &str) -> Result<PathBuf> {
     let rel = Path::new(file);
@@ -67,11 +64,31 @@ fn valid(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-fn order_path(data: &Path) -> PathBuf {
-    data.join("mods_order.json")
+fn read_config(path: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                meta.file_type().is_file(),
+                "expected a regular configuration file"
+            );
+            Ok(Some(fs::read_to_string(path)?))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 impl Plan {
-    pub(crate) fn scan(data: &Path) -> Result<Self> {
+    pub(crate) fn scan(config: &Config) -> Result<Self> {
+        let data = config
+            .byo
+            .layout
+            .as_deref()
+            .context("unified layout required")?;
+        let path = config
+            .byo
+            .layout_config
+            .as_deref()
+            .context("missing layout config path")?;
         let mut p = Self::default();
         let mut hash = Sha256::new();
         let root = data.join("mods");
@@ -79,84 +96,101 @@ impl Plan {
             let root = root.canonicalize()?;
             ensure!(root.starts_with(data.canonicalize()?), "mods outside data");
             for entry in fs::read_dir(&root)? {
-                let entry = entry?;
-                let id = entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| anyhow::anyhow!("invalid mod id"))?;
-                if id.starts_with('.') || !entry.path().is_dir() {
+                let Ok(entry) = entry else { continue };
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if id.starts_with('.') || entry.path().is_file() {
                     continue;
                 }
-                let dir = entry.path().canonicalize()?;
-                ensure!(
-                    valid(&id) && dir.parent() == Some(root.as_path()),
-                    "invalid mod folder"
-                );
-                let path = local(&dir, "mod.json")?;
-                ensure!(
-                    fs::metadata(&path)?.len() <= 8 * 1024 * 1024,
-                    "oversized manifest"
-                );
-                let raw = fs::read(path)?;
-                let m: Manifest =
-                    serde_json::from_slice(&raw).with_context(|| format!("invalid mod {id}"))?;
-                ensure!(
-                    m.id == id && !m.name.trim().is_empty() && !m.version.trim().is_empty(),
-                    "mod identity mismatch"
-                );
-                for row in &m.table_patches {
+                let load = || -> Result<Item> {
+                    ensure!(entry.file_type()?.is_dir(), "not a direct folder");
+                    let dir = entry.path().canonicalize()?;
                     ensure!(
-                        row.table.starts_with("mst")
-                            && valid(&row.table)
-                            && !row.key.is_empty()
-                            && !row.set.is_empty(),
-                        "invalid table change"
+                        valid(&id) && dir.parent() == Some(root.as_path()),
+                        "invalid mod folder"
                     );
+                    let path = local(&dir, "mod.json")?;
                     ensure!(
-                        row.key.iter().all(|(k, v)| valid(k)
-                            && (v.is_i64() || v.is_string())
-                            && !row.set.contains_key(k.as_str())),
-                        "invalid key or attempt to overwrite key"
+                        fs::metadata(&path)?.len() <= 8 * 1024 * 1024,
+                        "oversized manifest"
                     );
+                    let raw = fs::read(path)?;
+                    let m: Manifest = serde_json::from_slice(&raw)
+                        .with_context(|| format!("invalid mod {id}"))?;
                     ensure!(
-                        row.set.keys().all(|k| valid(k) && k != "id"),
-                        "invalid field"
+                        m.id == id && !m.name.trim().is_empty() && !m.version.trim().is_empty(),
+                        "mod identity mismatch"
                     );
-                }
-                for (k, v) in &m.economy_override {
-                    ensure!(
-                        matches!(k.as_str(), "large_success_rate" | "super_success_rate")
-                            && (0..=1000).contains(v),
-                        "invalid economy parameter"
-                    );
-                }
-                for (route, file) in &m.asset_overrides {
-                    ensure!(
-                        route.starts_with("/AssetStorages/") && route.split('/').skip(1).all(valid),
-                        "unsafe asset route"
-                    );
-                    local(&dir, file)?;
-                }
-                p.items.insert(
-                    id,
-                    Item {
+                    for row in &m.table_patches {
+                        ensure!(
+                            row.table.starts_with("mst")
+                                && valid(&row.table)
+                                && !row.key.is_empty()
+                                && !row.set.is_empty(),
+                            "invalid table change"
+                        );
+                        ensure!(
+                            row.key.iter().all(|(k, v)| valid(k)
+                                && (v.is_i64() || v.is_string())
+                                && !row.set.contains_key(k.as_str())),
+                            "invalid key or attempt to overwrite key"
+                        );
+                        ensure!(
+                            row.set.keys().all(|k| valid(k) && k != "id"),
+                            "invalid field"
+                        );
+                    }
+                    for (k, v) in &m.economy_override {
+                        ensure!(
+                            matches!(k.as_str(), "large_success_rate" | "super_success_rate")
+                                && (0..=1000).contains(v),
+                            "invalid economy parameter"
+                        );
+                    }
+                    for (route, file) in &m.asset_overrides {
+                        ensure!(
+                            route.starts_with("/AssetStorages/")
+                                && route.split('/').skip(1).all(valid),
+                            "unsafe asset route"
+                        );
+                        local(&dir, file)?;
+                    }
+                    Ok(Item {
                         manifest: m,
                         root: dir,
                         digest: Sha256::digest(raw).into(),
-                    },
-                );
+                    })
+                };
+                match load() {
+                    Ok(item) => {
+                        p.items.insert(id, item);
+                    }
+                    Err(_) => {
+                        p.skipped.insert(id, "目录、清单或资源校验失败".into());
+                    }
+                }
             }
         }
-        let file = order_path(data);
+        p.original = read_config(path)?;
+        let text = p.original.as_deref().unwrap_or_default();
+        hash.update([u8::from(p.original.is_some())]);
+        hash.update(Sha256::digest(text.as_bytes()));
+        let entries = match lsg_config::mod_order(text)? {
+            Some(order) => order,
+            None if data.join("mods_order.json").try_exists()? => {
+                let bytes = fs::read(local(&data.canonicalize()?, "mods_order.json")?)?;
+                hash.update(&bytes);
+                serde_json::from_slice::<Vec<Entry>>(&bytes)?
+            }
+            None => Vec::new(),
+        };
         let mut seen = BTreeSet::new();
-        if file.try_exists()? {
-            let bytes = fs::read(local(&data.canonicalize()?, "mods_order.json")?)?;
-            hash.update(&bytes);
-            for entry in serde_json::from_slice::<Vec<Entry>>(&bytes)? {
-                ensure!(seen.insert(entry.id.clone()), "duplicate mod order");
-                if p.items.contains_key(&entry.id) {
-                    p.order.push(entry)
-                }
+        for entry in entries {
+            ensure!(
+                valid(&entry.id) && seen.insert(entry.id.clone()),
+                "invalid or duplicate mod order"
+            );
+            if p.items.contains_key(&entry.id) {
+                p.order.push(entry)
             }
         }
         for (id, item) in &p.items {
@@ -164,7 +198,7 @@ impl Plan {
             if !seen.contains(id) {
                 p.order.push(Entry {
                     id: id.clone(),
-                    enabled: false,
+                    enabled: true,
                 })
             }
         }
@@ -235,14 +269,34 @@ impl Plan {
             }
         }
         let conflicts:Vec<_>=writers.into_iter().filter(|(_,v)|v.len()>1).map(|((table,key,field),ids)| json!({"table":table,"key":key,"field":field,"writers":ids,"winner":ids.last()})).collect();
-        json!({"revision":self.revision,"mods":rows,"conflicts":conflicts})
+        json!({"skipped":self.skipped,"revision":self.revision,"mods":rows,"conflicts":conflicts})
     }
-    fn persist(&self, data: &Path) -> Result<()> {
-        ensure!(Self::scan(data)?.revision == self.revision, "order changed");
-        let mut tmp = tempfile::NamedTempFile::new_in(data)?;
-        tmp.write_all(&serde_json::to_vec_pretty(&self.order)?)?;
+    fn persist(&self, config: &Config) -> Result<()> {
+        let path = config
+            .byo
+            .layout_config
+            .as_deref()
+            .context("missing layout config path")?;
+        let text =
+            lsg_config::with_mod_order(self.original.as_deref().unwrap_or_default(), &self.order)?;
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(path.parent().context("configuration directory")?)?;
+        tmp.write_all(text.as_bytes())?;
+        if self.original.is_some() {
+            let permissions = fs::metadata(path)?.permissions();
+            ensure!(!permissions.readonly(), "read-only configuration");
+            tmp.as_file().set_permissions(permissions)?;
+        }
         tmp.as_file().sync_all()?;
-        tmp.persist(order_path(data))?;
+        ensure!(
+            Self::scan(config)?.revision == self.revision,
+            "order changed"
+        );
+        if self.original.is_some() {
+            tmp.persist(path)?;
+        } else {
+            tmp.persist_noclobber(path)?;
+        }
         Ok(())
     }
 }
@@ -418,6 +472,49 @@ fn put_view(db: &Connection, name: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 impl Plan {
+    pub(super) fn auto_apply(
+        mut self,
+        db: &Connection,
+        layer: &mut patches::Layer,
+        config: &Config,
+    ) -> Result<()> {
+        // Retry only on failure. Each attempt starts from the unchanged official layer.
+        let attempt = |plan: &Self, commit: bool| -> Result<Option<patches::Layer>> {
+            let mut next = layer.clone();
+            db.execute_batch("SAVEPOINT mod_candidate")?;
+            let valid = plan.apply(db, &mut next, config).is_ok();
+            db.execute_batch(if valid && commit {
+                "RELEASE mod_candidate"
+            } else {
+                "ROLLBACK TO mod_candidate; RELEASE mod_candidate"
+            })?;
+            Ok(valid.then_some(next))
+        };
+        if let Some(next) = attempt(&self, true)? {
+            *layer = next;
+        } else {
+            let requested = std::mem::take(&mut self.order);
+            for mut entry in requested {
+                if !entry.enabled {
+                    continue;
+                }
+                self.order.push(entry.clone());
+                if attempt(&self, false)?.is_none() {
+                    self.order.pop();
+                    self.skipped.insert(
+                        std::mem::take(&mut entry.id),
+                        "与当前主表或已加载的 Mod 不兼容".into(),
+                    );
+                }
+            }
+            self.apply(db, layer, config)?;
+        }
+        for id in self.skipped.keys() {
+            eprintln!("Skipped Mod: {id:?}");
+        }
+        layer.skipped_mods = self.skipped;
+        Ok(())
+    }
     pub(super) fn apply(
         &self,
         db: &Connection,
@@ -611,12 +708,18 @@ pub(crate) fn manage(gateway: &Mutex<Gateway>, action: &str, v: &Value) -> Resul
             current.pack.as_ref().and_then(|p| p.dlc.clone()),
         )
     };
-    let data = config
-        .byo
-        .layout
-        .as_deref()
-        .context("unified layout required")?;
-    let mut plan = Plan::scan(data)?;
+    let mut plan = Plan::scan(&config)?;
+    if action == "mods" {
+        let g = gateway.lock().map_err(|_| anyhow::anyhow!("busy"))?;
+        if let Some(layer) = g.patch_layer() {
+            for e in &mut plan.order {
+                if let Some(reason) = layer.skipped_mods.get(&e.id) {
+                    e.enabled = false;
+                    plan.skipped.insert(e.id.clone(), reason.clone());
+                }
+            }
+        }
+    }
     if action != "mods" {
         plan.select(v)?;
     }
@@ -640,7 +743,7 @@ pub(crate) fn manage(gateway: &Mutex<Gateway>, action: &str, v: &Value) -> Resul
         g.patch_layer().context("pack")?.ids == next.patch_layer().context("pack")?.ids,
         "restart after changing patches"
     );
-    plan.persist(data)?;
+    plan.persist(&config)?;
     // Keep the existing authenticated connections, delivery and active selection.
     std::mem::swap(&mut next.slots, &mut g.slots);
     next.active_slot = g.active_slot;
@@ -649,7 +752,7 @@ pub(crate) fn manage(gateway: &Mutex<Gateway>, action: &str, v: &Value) -> Resul
     next.streaming = g.streaming;
     *g = next;
     drop(g);
-    Ok(Plan::scan(data)?.report())
+    Ok(Plan::scan(&config)?.report())
 }
 #[cfg(test)]
 mod tests {
@@ -701,14 +804,89 @@ mod tests {
         Ok((tmp, config, base))
     }
     #[test]
+    fn discovery_skips_bad_manifests_and_rolls_back_incompatible_rows() -> Result<()> {
+        let (tmp, c, master) = fixture()?;
+        let folder = tmp.path().join("data/mods/bad");
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join("mod.json"), "{")?;
+        let mut plan = Plan::scan(&c)?;
+        assert!(plan.skipped.contains_key("bad"));
+        assert_eq!(plan.enabled().count(), 2);
+        plan.items.get_mut("a").unwrap().manifest.table_patches[0].table = "mstMissing".into();
+        let master = master.join("runtime_master.sqlite");
+        let db = Connection::open(&master)?;
+        let mut layer = patches::apply(&db, &tmp.path().join("data/patches"), &master, None)?;
+        plan.auto_apply(&db, &mut layer, &c)?;
+        assert_eq!(layer.mods, ["b"]);
+        assert_eq!(layer.skipped_mods.len(), 2);
+        Ok(())
+    }
+    #[test]
+    fn legacy_order_migrates_on_save_only_and_never_overrides_toml() -> Result<()> {
+        let (tmp, c, _) = fixture()?;
+        let legacy = tmp.path().join("data/mods_order.json");
+        let cfg = tmp.path().join("config.toml");
+        let original = "# 中文说明\r\neconomy = \"超懒狗\"\r\n[network]\r\ngame_port = 8893\r\ncompanion_port = 8894\r\n";
+        fs::write(&cfg, original)?;
+        let json = r#"[{"id":"b","enabled":true},{"id":"a","enabled":false}]"#;
+        fs::write(&legacy, json)?;
+        let mut plan = Plan::scan(&c)?;
+        assert_eq!(plan.order[0].id, "b");
+        assert!(plan.order[0].enabled);
+        assert_eq!(fs::read_to_string(&cfg)?, original);
+        plan.order.reverse();
+        plan.persist(&c)?;
+        let updated = fs::read_to_string(&cfg)?;
+        assert!(updated.starts_with(original));
+        assert!(updated.contains("[mods]\r\norder = ["));
+        assert_eq!(fs::read_to_string(&legacy)?, json);
+        fs::write(&legacy, "invalid")?;
+        let config = Config::load(&cfg)?;
+        assert_eq!(Plan::scan(&config)?.order, plan.order);
+        let stale = Plan::scan(&config)?;
+        let edited = format!("{updated}# 用户修改\r\n");
+        fs::write(&cfg, &edited)?;
+        assert!(stale.persist(&config).is_err());
+        assert_eq!(fs::read_to_string(&cfg)?, edited);
+        Ok(())
+    }
+
+    #[test]
+    fn mod_order_preserves_other_tables_and_rejects_invalid_entries() -> Result<()> {
+        let (tmp, c, _) = fixture()?;
+        let cfg = tmp.path().join("config.toml");
+        let before = "# [mods] 示例\n[mods]\norder = [\n # 保留备注\n {id='a', enabled=true},\n] # 行尾\n[network]\ngame_port=8893\ncompanion_port=8894\n";
+        fs::write(&cfg, before)?;
+        let mut plan = Plan::scan(&c)?;
+        assert!(plan.order[0].enabled);
+        assert!(plan.order[1].enabled);
+        plan.order[0].enabled = false;
+        plan.persist(&c)?;
+        let after = fs::read_to_string(&cfg)?;
+        assert!(after.starts_with("# [mods] 示例\n[mods]\n"));
+        assert!(after.contains("# 保留备注"));
+        assert!(after.ends_with("] # 行尾\n[network]\ngame_port=8893\ncompanion_port=8894\n"));
+        assert_eq!(Plan::scan(&c)?.order, plan.order);
+        assert!(!tmp.path().join("data/mods_order.json").exists());
+        for bad in [
+            "[{id='a',enabled=true},{id='a',enabled=false}]",
+            "[{id='a',enabled=2}]",
+            "[{id='../a',enabled=true}]",
+        ] {
+            fs::write(&cfg, format!("[mods]\norder={bad}"))?;
+            assert!(Plan::scan(&c).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn manager_preview_persistence_order_and_restore() -> Result<()> {
         let (_tmp, c, base) = fixture()?;
-        let data = c.byo.layout.as_ref().unwrap();
         let base_pin = expansion::hash(&base.join("runtime_master.sqlite"))?;
-        let mut stale = Plan::scan(data)?;
-        assert_eq!(stale.enabled().count(), 0);
+        let mut stale = Plan::scan(&c)?;
+        assert_eq!(stale.enabled().count(), 2);
         for (a, b, cost) in [("a", "b", 4), ("b", "a", 3), ("a", "b", 2)] {
-            let mut plan = Plan::scan(data)?;
+            let mut plan = Plan::scan(&c)?;
             let enabled = cost != 2;
             plan.select(&json!({"revision":plan.revision,"order":[{"id":a,"enabled":enabled},{"id":b,"enabled":enabled}]}))?;
             let report = plan.report();
@@ -726,8 +904,8 @@ mod tests {
             } else {
                 assert!(conflicts.is_empty())
             }
-            plan.persist(data)?;
-            assert!(stale.persist(data).is_err());
+            plan.persist(&c)?;
+            assert!(stale.persist(&c).is_err());
             let (db, _, layer) = expansion::open(&c, &base)?;
             let expected = json!([{"id":7,"cost":cost,"count":8,"label":"old"}]);
             for kind in ["window", "table", "structural"] {
@@ -800,8 +978,9 @@ mod tests {
     #[test]
     fn layered_sql_keeps_hotfix_mod_and_dlc_columns() -> Result<()> {
         let (_tmp, c, base) = fixture()?;
-        let mut plan = Plan::scan(c.byo.layout.as_ref().unwrap())?;
+        let mut plan = Plan::scan(&c)?;
         plan.order[0].enabled = true;
+        plan.order[1].enabled = false;
         let master = base.join("runtime_master.sqlite");
         let db = Connection::open_with_flags(&master, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY")?;

@@ -158,9 +158,17 @@ async fn main() -> Result<()> {
     }
     anyhow::ensure!(config.assets.index.is_file(), "missing encoded index");
     let gateway = if config.business.enabled {
-        Some(Arc::new(Mutex::new(lsg_server::business::Gateway::load(
-            &config,
-        )?)))
+        let gateway = if std::env::var_os("LSG_STORY_ROOT").is_some() {
+            lsg_server::business::Gateway::load(&config)?
+        } else {
+            let (selected, g) = lsg_server::business::pack::with_dlc_fallback(
+                &config,
+                lsg_server::business::Gateway::load,
+            )?;
+            config = selected;
+            g
+        };
+        Some(Arc::new(Mutex::new(gateway)))
     } else {
         None
     };

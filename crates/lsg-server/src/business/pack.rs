@@ -63,6 +63,31 @@ pub fn check_byo(config: &Config) -> Result<()> {
     inspect(config, false).map(|_| ())
 }
 pub fn inspect(config: &Config, full: bool) -> Result<Value> {
+    with_dlc_fallback(config, |c| inspect_exact(c, full)).map(|(_, v)| v)
+}
+pub fn with_dlc_fallback<T>(
+    config: &Config,
+    mut load: impl FnMut(&Config) -> Result<T>,
+) -> Result<(Config, T)> {
+    match load(config) {
+        Ok(value) => Ok((config.clone(), value)),
+        Err(error) => {
+            if !config.byo.active_dlc.is_empty() {
+                for variant in config.dlc_fallbacks() {
+                    if let Ok(value) = load(&variant) {
+                        eprintln!(
+                            "DLC validation failed, skipped: {:?}",
+                            variant.byo.skipped_dlc
+                        );
+                        return Ok((variant, value));
+                    }
+                }
+            }
+            Err(error)
+        }
+    }
+}
+fn inspect_exact(config: &Config, full: bool) -> Result<Value> {
     let dir = config
         .business
         .runtime_pack
@@ -150,7 +175,7 @@ pub fn inspect(config: &Config, full: bool) -> Result<Value> {
     }
     let layer = &menu.patches;
     Ok(
-        json!({"menu":entries,"readers":menu.readers,"economy":config.business.display_economy(),"profile":h.mode,"language":h.lang,"slots":slots.len(),"patches":layer.ids,"mods":layer.mods,"economy_override":layer.economy,"asset_routes":layer.files.len(),"patch_pin":layer.pin,"story":ids,"native":native.map(|n|n.pin.clone()),"expansion":expansion,"pools":extra}),
+        json!({"menu":entries,"readers":menu.readers,"economy":config.business.display_economy(),"profile":h.mode,"language":h.lang,"slots":slots.len(),"patches":layer.ids,"mods":layer.mods,"skipped_mods":layer.skipped_mods,"skipped_dlc":config.byo.skipped_dlc,"dlc":config.byo.active_dlc,"economy_override":layer.economy,"asset_routes":layer.files.len(),"patch_pin":layer.pin,"story":ids,"native":native.map(|n|n.pin.clone()),"expansion":expansion,"pools":extra}),
     )
 }
 
