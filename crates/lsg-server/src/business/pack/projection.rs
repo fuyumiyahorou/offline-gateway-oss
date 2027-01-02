@@ -4,6 +4,57 @@ use super::*;
 use lsg_crypto_codec::master_stream::{encode_stream, write_canonical};
 use std::io::Write;
 
+// Older localized packs copied the first level's percentage to all ten
+// detail IDs. Restore the native per-level formatter, including the short
+// tooltip. Leave dynamic descriptions and unrelated numeric effects alone.
+fn append_descriptions(view: &mut Value) -> Result<()> {
+    for row in view.as_array_mut().context("skill detail rows")? {
+        let Some(id) = row["id"].as_i64() else {
+            continue;
+        };
+        let literal = match (id / 1000, id % 1000) {
+            (3001, 0..=9) => "30%",
+            (3003..=3032, 0..=9) => "20%",
+            _ => continue,
+        };
+        for field in ["detail", "detailShort"] {
+            let Some(text) = row[field].as_str() else {
+                continue;
+            };
+            if let Some(prefix) = text
+                .strip_suffix("[{0}]")
+                .and_then(|s| s.strip_suffix(literal))
+                && !prefix.contains("{{")
+                && !prefix.contains('%')
+                && !prefix.ends_with(|c: char| c.is_ascii_digit() || c == '.')
+            {
+                row[field] = json!(prefix.to_owned() + "{{1:Value:m}}%[{0}]");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn append_details_keep_scaling_and_scope() -> Result<()> {
+    let mut v = json!([
+        {"id":3001009,"detail":"A30%[{0}]","detailShort":"B30%[{0}]"},
+        {"id":3013001,"detail":"C20%[{0}]"},
+        {"id":3002000,"detail":"D20%[{0}]"},
+        {"id":3001010,"detail":"E30%[{0}]"},
+        {"id":3013000,"detail":"F120%[{0}]"},
+        {"id":3032009,"detail":"G{{1:Value:m}}%[{0}]"}
+    ]);
+    let mut expected = v.clone();
+    expected[0]["detail"] = json!("A{{1:Value:m}}%[{0}]");
+    expected[0]["detailShort"] = json!("B{{1:Value:m}}%[{0}]");
+    expected[1]["detail"] = json!("C{{1:Value:m}}%[{0}]");
+    append_descriptions(&mut v)?;
+    append_descriptions(&mut v)?;
+    assert_eq!(v, expected);
+    Ok(())
+}
+
 // The first Starter NP reveal renders the locked side at level zero. The
 // client looks up its short description by (treaureDeviceId, lv), even
 // for the unknown NP. Keep this display row out of the battle master.
@@ -252,6 +303,9 @@ impl Pack {
             "mstEvent",
             "mstLoginQuest",
         ];
+        if g.config.language.profile == "zh_CN" {
+            overrides.push("mstSkillDetail");
+        }
         if g.config.business.economy == "private_boosted" {
             overrides.extend_from_slice(progression::PRIVATE_RECIPES);
         }
@@ -273,6 +327,8 @@ impl Pack {
             let mut view = self.projected_table(table)?;
             if progression::PRIVATE_RECIPES.contains(&table) {
                 progression::private_recipe(table, &mut view)?;
+            } else if table == "mstSkillDetail" {
+                append_descriptions(&mut view)?;
             } else if table == "mstLoginQuest" {
                 master_view::login_notices(&mut view, at)?;
             } else if table == "mstEvent" {

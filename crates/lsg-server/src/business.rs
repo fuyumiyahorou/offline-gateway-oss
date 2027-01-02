@@ -2195,7 +2195,13 @@ impl Gateway {
         drop(next);
         trace.mark("durable-commit-complete");
         let mut projection = if matches!(path, "/login/top" | "/home/top") {
-            self.missions.project(&slot.tables, &slot.counters, at)?
+            let mut view = self.missions.project(&slot.tables, &slot.counters, at)?;
+            if let Some(pack) = &self.pack {
+                story_engine::project_raid_rows(&mut view, &pack.raid_cache)?;
+            } else if let Some(engine) = &self.story_engine {
+                engine.project_raid_cache(&mut view)?;
+            }
+            view
         } else if matches!(path, "/mission/list" | "/mission/top") {
             let mut projected = self.missions.project(&slot.tables, &slot.counters, at)?;
             periodic::weekly_project(&mut projected, &slot.counters, at)?;
@@ -2479,9 +2485,9 @@ impl Gateway {
             .story_engine
             .as_ref()
             .and_then(story_engine::Engine::client_projection);
-        // War 503 changed from a placeholder to the New Year story entrance.
+        // Localized append descriptions changed without a source master update.
         // Retire the pre-update wire cache even when the upstream dataVer is unchanged.
-        let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"prism-login-original-coins-v8-newyear-war503","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
+        let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"prism-login-original-coins-v9-append-scaling","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
         std::fs::create_dir_all(&self.config.runtime.cache)?;
         let mut db = Connection::open(self.config.runtime.cache.join("versions.sqlite"))?;
         let alternate_guide = exchanges.contains(&workshop::ExchangeWindow::GUIDE_EVENT)

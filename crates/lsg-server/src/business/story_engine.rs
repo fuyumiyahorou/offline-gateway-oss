@@ -265,6 +265,9 @@ impl Engine {
         };
         Ok(proof)
     }
+    pub(super) fn project_raid_cache(&self, view: &mut Value) -> Result<()> {
+        project_raid_rows(view, &self.solomon["public_global_rows"])
+    }
     fn domain(master: &Value, q: i64) -> Result<&'static str> {
         let war = quest_war::war(master, q)?.context("story chapter absent")?;
         Ok(if MI.contains(&war) {
@@ -1046,4 +1049,47 @@ fn historical_costume_right_is_not_an_item_popup() {
         &delivery
     ));
     assert!(visible_reward("main", right, &delivery));
+}
+
+// Type 28 in both original and replay quest releases reads the global
+// raid tables. Fresh accounts do not carry the archived snapshot. Match
+// the fallback used by admission without persisting synthetic progress.
+pub(super) fn project_raid_rows(view: &mut Value, fallback: &Value) -> Result<()> {
+    for table in ["mstEventRaid", "totalEventRaid"] {
+        for row in fallback[table]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| {
+                r["eventId"] == 80038 && r["day"].as_i64().is_some_and(|d| (1..=7).contains(&d))
+            })
+        {
+            if view[table]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| r["eventId"] == row["eventId"] && r["day"] == row["day"])
+            {
+                continue;
+            }
+            if view[table].is_null() {
+                view[table] = json!([]);
+            }
+            rows_mut(view, table)?.push(row.clone());
+        }
+    }
+    Ok(())
+}
+#[test]
+fn raid_projection_only_supplies_missing_personal_gates() -> Result<()> {
+    let source = json!({"mstEventRaid":[{"eventId":80038,"day":1},{"eventId":80038,"day":8}],
+        "totalEventRaid":[{"eventId":80038,"day":1,"totalDamage":20},{"eventId":80038,"day":7,"totalDamage":60},{"eventId":42,"day":2}]});
+    let mut v = json!({"totalEventRaid":[{"eventId":80038,"day":1,"totalDamage":5}]});
+    project_raid_rows(&mut v, &source)?;
+    project_raid_rows(&mut v, &source)?;
+    assert_eq!(
+        v,
+        json!({"mstEventRaid":[{"eventId":80038,"day":1}],"totalEventRaid":[{"eventId":80038,"day":1,"totalDamage":5},{"eventId":80038,"day":7,"totalDamage":60}]})
+    );
+    Ok(())
 }

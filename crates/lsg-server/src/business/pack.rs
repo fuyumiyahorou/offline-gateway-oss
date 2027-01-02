@@ -144,6 +144,7 @@ fn inspect_exact(config: &Config, full: bool) -> Result<Value> {
         assets: native.clone(),
         readers: 0,
         history: None,
+        raid_cache: Value::Null,
         layer: None,
         db,
         dir: dir.into(),
@@ -397,6 +398,7 @@ pub(super) struct Pack {
     pub(super) native_rows: Value,
     pub(super) readers: usize,
     pub(super) history: Option<Value>,
+    pub(super) raid_cache: Value,
     layer: Option<Arc<projection::Layer>>,
     db: Shared,
     pub(super) dir: PathBuf,
@@ -714,6 +716,19 @@ impl Pack {
             e.private_boosted = config.business.economy == "private_boosted";
             e.apply_admission(config.business.boosted());
         }
+        // Read only the global rows once. Login must not hydrate the story engine.
+        #[derive(Deserialize, Default)]
+        struct Snapshot {
+            #[serde(default)]
+            public_global_rows: Value,
+        }
+        #[derive(Deserialize)]
+        struct Story {
+            #[serde(default)]
+            solomon: Snapshot,
+        }
+        let snapshot: Option<Story> = read(&db, "meta", &"story")?;
+        let raid_cache = snapshot.map_or(Value::Null, |s| s.solomon.public_global_rows);
         let story = None;
         for entry in Gateway::published_slots(config)? {
             let hot = Connection::open_with_flags(
@@ -782,6 +797,7 @@ impl Pack {
                 dlc,
                 native_rows,
                 history,
+                raid_cache,
                 layer: None,
                 db,
                 dir: dir.into(),
