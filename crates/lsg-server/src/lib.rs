@@ -110,17 +110,17 @@ pub fn router_shared(
     let pages = [
         (
             "disclaimer",
-            "Scope",
+            "免责声明",
             include_str!("notices/disclaimer.html"),
         ),
         (
             "changes",
-            "Configuration",
+            "改动与功能一览",
             include_str!("notices/changes.html"),
         ),
         (
             "benefits",
-            "Features",
+            "单机福利与经济规则",
             include_str!("notices/benefits.html"),
         ),
     ];
@@ -132,15 +132,15 @@ pub fn router_shared(
         (
             POLICY,
             Html(format!(
-                r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{}</style></head><body><main><h1>{title}</h1>{body}</main></body></html>"#,
+                r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{}</style></head><body><main><h1>{title}</h1>{body}</main></body></html>"#,
                 include_str!("notices/style.css")
             )),
         )
     };
     let notice = move || async move {
         document(
-            "Local gateway",
-            r#"<nav><a href="/offline-info/disclaimer">Scope</a> <a href="/offline-info/changes">Configuration</a> <a href="/offline-info/benefits">Features</a></nav>"#,
+            "离线公告",
+            r#"<nav><a href="/offline-info/disclaimer">免责声明</a> <a href="/offline-info/changes">改动与功能一览</a> <a href="/offline-info/benefits">单机福利与经济规则</a></nav>"#,
         )
     };
     let custom: Vec<_> = config
@@ -441,18 +441,18 @@ mod tests {
                 "/" | "/webview" | "/webview/" | "/webview/https://localhost:8893/"
             ) {
                 let page = std::str::from_utf8(&bytes)?;
-                assert!(page.contains("Local gateway") && !page.contains("://"));
+                assert!(page.contains("离线公告") && !page.contains("://"));
             } else if path.contains("/offline-info/") && !path.ends_with(".png") {
                 let page = std::str::from_utf8(&bytes)?;
                 let title = match path.rsplit('/').next() {
-                    Some("disclaimer") => "Scope",
-                    Some("benefits") => "Features",
-                    Some("changes") => "Configuration",
+                    Some("disclaimer") => "免责声明",
+                    Some("benefits") => "单机福利与经济规则",
+                    Some("changes") => "改动与功能一览",
                     _ => unreachable!(),
                 };
                 assert_eq!(page.matches("<section>").count(), 1);
                 assert!(!page.contains("<script") && !page.contains("url("));
-                assert!(page.contains(title) && !page.contains("://"));
+                assert!(page.contains(title) && page.contains("v1.0.0") && !page.contains("://"));
             }
         }
         for path in [

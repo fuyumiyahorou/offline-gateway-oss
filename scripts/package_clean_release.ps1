@@ -179,7 +179,8 @@ import zipfile
 ROOT = Path.cwd()
 SAMPLE = "config.example.toml"
 BINARY = "lsg-server.exe" if os.name == "nt" else "lsg-server"
-DOCUMENTS = [SAMPLE, "labels.example.json", "LICENSE", "COMPATIBILITY-AND-NON-AFFILIATION.md",
+DOCUMENTS = [SAMPLE, "README.md", "config.unified.example.toml", "Start-BYO.cmd",
+             "docs/UNIFIED-LAYOUT.zh-CN.md", "scripts/layered_atlas.py", "labels.example.json", "LICENSE", "COMPATIBILITY-AND-NON-AFFILIATION.md",
              "BYO-SETUP.md", "BYO-SETUP.zh-CN.md", "docs/STORY-DLC-SPEC.md", "docs/CORRIDOR.md",
              "scripts/corridor.py", "assets/corridor.png",
              "scripts/story_overlay.py", "scripts/story_sound.py", "scripts/story_images.py",
@@ -210,7 +211,7 @@ def source():
             sha(Path("assets/gate/menu.astc").read_bytes()) == menu["sha256"], "stale gate texture")
     for path in paths:
         require(Path(path).is_file() and not Path(path).is_symlink()
-                and (path in GATE or path in {"assets/corridor.png", "assets/gate/menu.astc", "android/AndroidManifest.xml", "android/Main.java", "android/Host.java",
+                and (path in GATE or path in {"Start-BYO.cmd", "assets/corridor.png", "assets/gate/menu.astc", "android/AndroidManifest.xml", "android/Main.java", "android/Host.java",
                               "android/AssetSync.java", "android/Sync-Assets.cmd",
                               "scripts/hca/Encoder.csproj", "scripts/hca/Program.cs",
                               "crates/lsg-server/src/business/battle_runtime/phases.rules",

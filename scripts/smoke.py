@@ -134,7 +134,14 @@ def main(executable, example):
             assert json.loads(call(tls, "/healthz", context=context)) == status
             assert call(api, "/AssetStorages/Android/sample.txt") == b"Local sample\n"
             assert call(api, "/AssetStorages/Android/AssetStorage.txt")
-            assert b"Local gateway" in call(api, f"/webview/https://localhost:{tls}/")
+            assert "离线公告".encode() in call(api, f"/webview/https://localhost:{tls}/")
+            for slug, words in {
+                "disclaimer": ["开源净室", "BYO"],
+                "changes": ["万华镜之门", "无记名回廊", "2.142.1 / 508"],
+                "benefits": ["原版", "懒狗", "超懒狗", "10%", "110 抽", "50%", "40%", "30 石", "60 石"],
+            }.items():
+                body = call(api, "/offline-info/" + slug).decode()
+                assert all(word in body for word in ["v1.0.0", *words])
             assert b"Companion" in call(panel, "/")
             session = json.loads(call(panel, "/api", {"action": "login"}, token))["session"]
             assert json.loads(call(panel, "/api", {"action": "status"}, session))["mode"] == "canonical"
