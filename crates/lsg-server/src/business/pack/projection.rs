@@ -92,6 +92,113 @@ fn starter_display_only_extends_the_locked_np_once() -> Result<()> {
     Ok(())
 }
 
+// Legacy replay projections sometimes replaced whole native map groups.
+// Only fill absent groups on mounted chapters. Never overwrite a partial
+// mod group, copy synthetic predicates back, or reopen archived events.
+const MAP_TABLES: &[&str] = &[
+    "mstMapCond",
+    "mstMapGimmick",
+    "mstMapLayer",
+    "mstMapButton",
+    "mstSpotAdd",
+    "mstSpotImage",
+    "mstSpotLayer",
+    "mstSpotRoad",
+    "mstWarBgm",
+];
+
+#[derive(Default)]
+struct NativeMaps {
+    wars: BTreeSet<i64>,
+    maps: BTreeSet<i64>,
+    spots: BTreeSet<i64>,
+}
+impl NativeMaps {
+    fn collect(&mut self, table: &str, rows: &Value) -> Result<()> {
+        for row in rows.as_array().context("map index")? {
+            if let Some(id) = row["id"].as_i64()
+                && row["warId"]
+                    .as_i64()
+                    .is_some_and(|war| self.wars.contains(&war))
+            {
+                if table == "mstMap" {
+                    self.maps.insert(id);
+                } else {
+                    self.spots.insert(id);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn restore(&self, table: &str, view: &mut Value, source: &Value) -> Result<()> {
+        let (key, allowed) = match table {
+            "mstWarBgm" | "mstWarAdd" => ("warId", &self.wars),
+            "mstSpotAdd" | "mstSpotImage" | "mstSpotLayer" => ("spotId", &self.spots),
+            "mstMapButton" => ("targetMapId", &self.maps),
+            _ => ("mapId", &self.maps),
+        };
+        let rows = view.as_array_mut().context("map rows")?;
+        let relevant = |r: &Value| table != "mstWarAdd" || r["type"] == 1;
+        let existing = rows
+            .iter()
+            .filter(|r| relevant(r))
+            .filter_map(|r| r[key].as_i64())
+            .collect::<BTreeSet<_>>();
+        let used = rows
+            .iter()
+            .filter_map(|r| r["id"].as_i64())
+            .collect::<BTreeSet<_>>();
+        for row in source.as_array().context("original map rows")? {
+            let Some(owner) = row[key].as_i64() else {
+                continue;
+            };
+            if !relevant(row)
+                || !allowed.contains(&owner)
+                || existing.contains(&owner)
+                || row["id"].as_i64().is_some_and(|id| used.contains(&id))
+            {
+                continue;
+            }
+            if table == "mstSpotRoad"
+                && !["srcSpotId", "dstSpotId"]
+                    .iter()
+                    .all(|k| row[*k].as_i64().is_some_and(|v| self.spots.contains(&v)))
+            {
+                continue;
+            }
+            rows.push(row.clone());
+        }
+        Ok(())
+    }
+}
+#[test]
+fn replay_maps_preserve_mods_and_native_groups() -> Result<()> {
+    let mut native = NativeMaps::default();
+    native.wars.insert(108);
+    native.collect(
+        "mstMap",
+        &json!([{"warId":108,"id":108},{"warId":108,"id":109},{"warId":999,"id":999}]),
+    )?;
+    let source = json!([{"id":1081,"mapId":108,"condTargetId":1000820},{"id":1082,"mapId":108},{"id":1091,"mapId":109},{"id":9991,"mapId":999}]);
+    let mut view = json!([{"id":2000001081,"mapId":1100108,"condTargetId":1601000820},{"id":1091,"mapId":109,"mod":true}]);
+    let mut expected = view.clone();
+    expected
+        .as_array_mut()
+        .unwrap()
+        .extend_from_slice(&source.as_array().unwrap()[..2]);
+    for _ in 0..2 {
+        native.restore("mstMapCond", &mut view, &source)?;
+    }
+    assert_eq!(view, expected);
+    let mut rules = json!([]);
+    native.restore(
+        "mstWarAdd",
+        &mut rules,
+        &json!([{"warId":108,"type":1},{"warId":108,"type":15}]),
+    )?;
+    assert_eq!(rules, json!([{"warId":108,"type":1}]));
+    Ok(())
+}
 // Replay-map projections in older packs replaced mstWarAdd with replay rows.
 // Preserve those rows and recover the native terminal visibility conditions.
 pub(super) fn restore_terminal_rules(view: &mut Value, source: &Value) -> Result<()> {
@@ -297,12 +404,23 @@ impl Pack {
             }
         }
         let mut visible = BTreeSet::new();
+        let mut native = NativeMaps::default();
         let mut overrides = vec![
             "mstWarAdd",
             "mstTreasureDeviceLv",
             "mstEvent",
             "mstLoginQuest",
         ];
+        if let Some(catalog) = g.battle_engine.as_ref().and_then(|e| e.parallel()) {
+            native.wars.extend(catalog.chapter_ids());
+            native.wars.insert(503);
+            for table in ["mstMap", "mstSpot"] {
+                if names.contains(table) {
+                    native.collect(table, &self.projected_table(table)?)?;
+                }
+            }
+            overrides.extend_from_slice(MAP_TABLES);
+        }
         if g.config.language.profile == "zh_CN" {
             overrides.push("mstSkillDetail");
         }
@@ -344,9 +462,12 @@ impl Pack {
                 }
             } else if table == "mstItem" {
                 exchange.items(&mut view, at)?;
-            } else if table == "mstWarAdd" {
+            } else if MAP_TABLES.contains(&table) || table == "mstWarAdd" {
                 let source: Value = read(&self.db, "table", &table)?;
-                restore_terminal_rules(&mut view, &source)?;
+                native.restore(table, &mut view, &source)?;
+                if table == "mstWarAdd" {
+                    restore_terminal_rules(&mut view, &source)?;
+                }
             } else if table == "mstTreasureDeviceLv" {
                 starter_locked_np_display(&mut view)?;
             } else {

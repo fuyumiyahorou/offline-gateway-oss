@@ -1074,6 +1074,7 @@ impl Gateway {
         match path {
             "/login/top"
             | "/home/top"
+            | "/Home/RaidAutoUpdate"
             | "/gamedata/top"
             | "/checkDateVersion/check"
             | "/continue/input"

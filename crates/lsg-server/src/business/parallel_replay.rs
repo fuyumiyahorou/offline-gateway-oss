@@ -81,6 +81,9 @@ impl Catalog {
         let war = self.quests.get(&q).context("unknown replay quest alias")?;
         Ok(Some((self.chapters.get(war).context("replay chapter")?, q)))
     }
+    pub(super) fn chapter_ids(&self) -> impl Iterator<Item = i64> + '_ {
+        self.chapters.keys().copied()
+    }
     pub(super) fn reset_node(&self, alias: i64) -> Option<&Chapter> {
         self.chapters.get(&(alias - 1_700_000_000))
     }

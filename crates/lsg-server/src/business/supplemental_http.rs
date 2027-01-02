@@ -146,7 +146,7 @@ async fn supplemental_http_rejects_bad_auth_method_and_codec_without_wal_changes
         .chain(native_friends::ROUTES)
         .chain(ort_reset::ROUTES)
         .copied()
-        .chain(["/card/voice", "/present/history"]);
+        .chain(["/card/voice", "/present/history", "/Home/RaidAutoUpdate"]);
     for path in paths {
         let response = app
             .clone()
@@ -270,6 +270,7 @@ async fn supplemental_http_positive_state_cache_idempotency_and_restart() -> Res
     assert_eq!(state[0]["tables"]["tblFriend"], json!([]));
     assert_eq!(state[1]["tables"]["tblFriend"], json!([]));
     for (path, nid) in [
+        ("/Home/RaidAutoUpdate", "home_raid_auto_update"),
         ("/present/history", "userdata"),
         ("/checkDateVersion/check", "check_date_version"),
     ] {
@@ -283,6 +284,11 @@ async fn supplemental_http_positive_state_cache_idempotency_and_restart() -> Res
                 &axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024).await?,
             )?;
             assert_eq!(payload["response"][0]["nid"], nid);
+            if path == "/Home/RaidAutoUpdate" {
+                for name in ["mstEventRaid", "totalEventRaid"] {
+                    assert!(payload["cache"]["replaced"][name].is_array());
+                }
+            }
             if path == "/checkDateVersion/check" {
                 assert!(payload.get("cache").is_none());
             }
@@ -397,6 +403,7 @@ async fn all_native_post_mounts_reject_unknown_codec_without_account_writes() ->
         "/grand/SetupSvt",
         "/grand/SetupSvtEquip",
         "/home/top",
+        "/Home/RaidAutoUpdate",
         "/item/recover",
         "/login/top",
         "/present/history",
@@ -419,7 +426,7 @@ async fn all_native_post_mounts_reject_unknown_codec_without_account_writes() ->
         "/userStatus/flagSet",
         "/userformation/Setup",
     ];
-    assert_eq!(PATHS.len(), 82);
+    assert_eq!(PATHS.len(), 83);
     let dir = tempfile::tempdir()?;
     let config = fixture(dir.path())?;
     let app = router(&config)?;
