@@ -276,3 +276,45 @@ pub fn grail(master: &Value, tables: &mut Value, fields: &Fields, at: i64) -> Re
     replace(tables, target, at)?;
     Ok(json!({}))
 }
+
+// Only fixed servant recipes change. Do not discount QP, empty entries,
+// craft essences, or player-selected training cards.
+pub(super) const PRIVATE_RECIPES: &[&str] = &[
+    "mstCombineLimit",
+    "mstCombineSkill",
+    "mstCombineAppendPassiveSkill",
+    "mstCombineCostume",
+    "mstEventCombineCostume",
+];
+pub(super) fn private_recipe(name: &str, table: &mut Value) -> Result<()> {
+    // Coin unlocks and grail coin counts must use the original master.
+    if !PRIVATE_RECIPES.contains(&name) {
+        return Ok(());
+    }
+    for row in table.as_array_mut().context("recipe table")? {
+        if let Some(nums) = row["itemNums"].as_array_mut() {
+            for num in nums {
+                if num.as_i64().is_some_and(|v| v > 0) {
+                    *num = json!(1);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+#[test]
+fn private_materials_preserve_qp_and_free_slots() -> Result<()> {
+    let mut rows = json!([{"qp":200000,"itemNums":[0,5,12],"itemIds":[0,1,2]}]);
+    private_recipe("mstCombineSkill", &mut rows)?;
+    assert_eq!(
+        rows,
+        json!([{"qp":200000,"itemNums":[0,1,1],"itemIds":[0,1,2]}])
+    );
+    let mut coins = json!([{"objectNum":0},{"objectNum":30}]);
+    private_recipe("mstSvtExceed", &mut coins)?;
+    assert_eq!(coins, json!([{"objectNum":0},{"objectNum":30}]));
+    let mut unlock = json!([{"itemNums":[120]}]);
+    private_recipe("mstSvtAppendPassiveSkillUnlock", &mut unlock)?;
+    assert_eq!(unlock, json!([{"itemNums":[120]}]));
+    Ok(())
+}

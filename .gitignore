@@ -29,3 +29,7 @@ __pycache__/
 /android/asset-sync.tsv
 /scripts/hca/bin/
 /scripts/hca/obj/
+/data/
+/saves/
+/gateway/
+**/labels.json

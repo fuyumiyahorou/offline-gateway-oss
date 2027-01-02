@@ -603,7 +603,7 @@ pub fn verify_vectors(path: &std::path::Path) -> Result<Value> {
                 row["per_draw"].as_i64().context("detail vector Mana")?,
                 row["title"].as_str().context("detail vector title")?,
                 row["a1"] == true,
-                false,
+                economy_rules::Economy::Canonical,
             )?;
             ensure!(
                 json!(body) == row["expected"],

@@ -1,5 +1,8 @@
 # Local State Gateway
 
+For automatic module discovery, see the [unified layout guide (Chinese)](docs/UNIFIED-LAYOUT.zh-CN.md) and [minimal configuration](config.unified.example.toml). Existing full configurations remain supported.
+
+
 [简体中文 · Windows 新手安装与启动](BYO-SETUP.zh-CN.md) | [English · BYO setup](BYO-SETUP.md)
 
 [手机资源增量同步](BYO-SETUP.zh-CN.md#手机资源一键增量同步) · [USB asset sync](BYO-SETUP.md#incremental-android-asset-sync)

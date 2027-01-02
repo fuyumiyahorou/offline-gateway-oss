@@ -1,4 +1,5 @@
 //! Explicit external mounts. No inferred sibling repositories or device access.
+mod layout;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -40,6 +41,26 @@ pub struct Business {
     pub difficulty: String,
     pub default_transfer_password: String,
     pub slots: Vec<BusinessSlot>,
+}
+impl Business {
+    pub fn boosted(&self) -> bool {
+        matches!(self.economy.as_str(), "offline_boosted" | "private_boosted")
+    }
+    pub fn pack_economy(&self) -> &str {
+        if self.boosted() {
+            "offline_boosted"
+        } else {
+            &self.economy
+        }
+    }
+    pub fn display_economy(&self) -> &str {
+        match self.economy.as_str() {
+            "canonical" => "原版",
+            "offline_boosted" => "懒狗",
+            "private_boosted" => "超懒狗",
+            other => other,
+        }
+    }
 }
 impl Default for Business {
     fn default() -> Self {
@@ -134,7 +155,22 @@ impl Network {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let mut config: Self = toml::from_str(&std::fs::read_to_string(path)?).map_err(|e| {
+        let text = match std::fs::read_to_string(path) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && path.file_name().is_some_and(|n| n == "config.toml")
+                    && path.parent().is_some_and(|r| r.join("data/base").is_dir()) =>
+            {
+                String::new()
+            }
+            other => other?,
+        };
+        let table: toml::Table =
+            toml::from_str(&text).map_err(|_| anyhow::anyhow!("invalid configuration"))?;
+        if !table.contains_key("assets") && !table.contains_key("business") {
+            return layout::load(path, &text);
+        }
+        let mut config: Self = toml::from_str(&text).map_err(|e| {
             anyhow::anyhow!(
                 "invalid configuration near byte {:?}",
                 e.span().map(|s| s.start)
@@ -200,6 +236,7 @@ impl Config {
             resolve(&mut slot.cold);
         }
 
+        config.business.economy = layout::economy(&config.business.economy).to_owned();
         config.validate()?;
         Ok(config)
     }
@@ -254,7 +291,8 @@ impl Config {
             );
         }
         ensure!(
-            ["canonical", "offline_boosted"].contains(&self.business.economy.as_str()),
+            ["canonical", "offline_boosted", "private_boosted"]
+                .contains(&self.business.economy.as_str()),
             "unknown economy"
         );
         ensure!(
@@ -476,6 +514,8 @@ impl std::fmt::Debug for Codec {
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Byo {
+    #[serde(skip)]
+    pub layout: Option<PathBuf>,
     pub script_origin: Option<String>,
     pub historical_windows: Option<PathBuf>,
     pub labels: Option<PathBuf>,

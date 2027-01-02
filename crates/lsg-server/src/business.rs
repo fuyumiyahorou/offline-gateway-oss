@@ -279,6 +279,9 @@ fn metadata(db: &Connection, key: &str) -> Result<Option<String>> {
 }
 
 impl Gateway {
+    pub(crate) fn patch_layer(&self) -> Option<Arc<pack::patches::Layer>> {
+        Some(self.pack.as_ref()?.patches.clone())
+    }
     pub(crate) fn story_assets(&self) -> Option<Arc<crate::dlc_assets::Assets>> {
         self.pack.as_ref()?.assets.clone()
     }
@@ -323,7 +326,7 @@ impl Gateway {
         }
         let master_bytes = std::fs::read(&config.assets.master)?;
         let master_sha256 = digest(&master_bytes);
-        let (summon_catalog, master) = workload::pair(
+        let (summon_catalog, mut master) = workload::pair(
             || {
                 config
                     .business
@@ -335,11 +338,18 @@ impl Gateway {
             || lsg_crypto_codec::msgpack_decode(&master_bytes),
         )?;
         drop(master_bytes);
+        if config.business.economy == "private_boosted" {
+            for &name in progression::PRIVATE_RECIPES {
+                if let Some(table) = master.get_mut(name) {
+                    progression::private_recipe(name, table)?;
+                }
+            }
+        }
         let command_spells = master
             .get("mstCommandSpell")
             .map(|_| command_spells::Rules::load(&master))
             .transpose()?;
-        let (battle_engine, story_engine) = workload::pair(
+        let (mut battle_engine, mut story_engine) = workload::pair(
             || {
                 config
                     .business
@@ -350,7 +360,7 @@ impl Gateway {
                             path,
                             &master,
                             &master_sha256,
-                            config.business.economy == "offline_boosted",
+                            config.business.boosted(),
                         )
                         .map(|engine| engine.with_difficulty(&config.business.difficulty))
                     })
@@ -362,23 +372,24 @@ impl Gateway {
                     .story_runtime
                     .as_ref()
                     .map(|path| {
-                        story_engine::Engine::load(
-                            path,
-                            &master_sha256,
-                            config.business.economy == "offline_boosted",
-                        )
+                        story_engine::Engine::load(path, &master_sha256, config.business.boosted())
                     })
                     .transpose()
             },
         )?;
-        let workshop_master =
-            if config.business.economy == "offline_boosted" && master.get("mstShop").is_some() {
-                Some(workshop::boosted_master(&master_view::workshop_input(
-                    &master,
-                ))?)
-            } else {
-                None
-            };
+        if let Some(e) = &mut battle_engine {
+            e.private_boosted = config.business.economy == "private_boosted";
+        }
+        if let Some(e) = &mut story_engine {
+            e.private_boosted = config.business.economy == "private_boosted";
+        }
+        let workshop_master = if config.business.boosted() && master.get("mstShop").is_some() {
+            Some(workshop::boosted_master(&master_view::workshop_input(
+                &master,
+            ))?)
+        } else {
+            None
+        };
         let slots = Self::load_slots(config)?;
         Ok(Self {
             battle_names: battle_display::Names::load(config, &master, &master_sha256)?,
@@ -893,7 +904,7 @@ impl Gateway {
             path,
             "/friend/top" | "/profile/top" | "/follower/list" | "/follower/recommendSupportList"
         ) {
-            if path.starts_with("/follower/") && self.config.business.economy != "offline_boosted" {
+            if path.starts_with("/follower/") && !self.config.business.boosted() {
                 let q = number(&fields, "questId")?;
                 ensure!(
                     q == quest_catalog::source(q),
@@ -1011,7 +1022,7 @@ impl Gateway {
                         index,
                         &mapped,
                         at,
-                        self.config.business.economy == "offline_boosted",
+                        self.config.business.boosted(),
                     );
                     self.slots[index].tables = canonical;
                     result?
@@ -1027,7 +1038,7 @@ impl Gateway {
                         index,
                         &selected,
                         at,
-                        self.config.business.economy == "offline_boosted",
+                        self.config.business.boosted(),
                     )?
                 }
             }
@@ -1738,7 +1749,7 @@ impl Gateway {
                             path == "/battle/commandSpell",
                             "frozen continuation economy missing"
                         );
-                        self.config.business.economy == "offline_boosted"
+                        self.config.business.boosted()
                     };
                     battle_continue::plan(
                         &self.master,
@@ -2024,7 +2035,7 @@ impl Gateway {
                         &mut counters,
                         at,
                         &ids,
-                        self.config.business.economy == "offline_boosted",
+                        self.config.business.boosted(),
                     )?;
                 }
                 _ => account::edit(&self.master, &mut next, path, &fields, at)?,
@@ -2036,7 +2047,7 @@ impl Gateway {
                 &mut next,
                 &mut counters,
                 at,
-                self.config.business.economy == "offline_boosted",
+                self.config.business.boosted(),
             )?;
             if announces.as_array().is_some_and(|a| !a.is_empty()) {
                 success["eventMissionAnnounce"] = announces;
@@ -2224,7 +2235,7 @@ impl Gateway {
             account::wallet_projection(&mut wallet)?;
             projection["userGame"] = wallet["userGame"].clone();
         }
-        if self.config.business.economy == "offline_boosted" && !active_pickups.is_empty() {
+        if self.config.business.boosted() && !active_pickups.is_empty() {
             let mut progress_view = json!({"userGame":slot.tables["userGame"],"userGacha":slot.tables["userGacha"],"userGachaExtraCount":slot.tables["userGachaExtraCount"],"userGachaPickupCollateral":slot.tables["userGachaPickupCollateral"]});
             economy_rules::project_pickup_progress(
                 &self.master,
@@ -2392,7 +2403,9 @@ impl Gateway {
             .as_u64()
             .context("bootstrap data version")?;
         let mut data_version = projection.data_version(original)?
-            + if self.config.business.economy == "offline_boosted" {
+            + if self.config.business.economy == "private_boosted" {
+                30_000_005
+            } else if self.config.business.boosted() {
                 20_000_005
             } else {
                 0
@@ -2458,7 +2471,9 @@ impl Gateway {
             .story_engine
             .as_ref()
             .and_then(story_engine::Engine::client_projection);
-        let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"kaleidoscope-v5","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
+        // War 503 changed from a placeholder to the New Year story entrance.
+        // Retire the pre-update wire cache even when the upstream dataVer is unchanged.
+        let mut identity = json!({"source":self.master_sha256,"projection":projection.identity,"economy":self.config.business.economy,"business_projection":"prism-login-original-coins-v8-newyear-war503","quest_view":quest_view.map(quest_view::Plan::identity).or_else(||self.pack.as_ref()?.quest.as_deref()),"day":mission::day_start(at),"week":periodic::week_start(at),"summon_catalog":catalog_view});
         std::fs::create_dir_all(&self.config.runtime.cache)?;
         let mut db = Connection::open(self.config.runtime.cache.join("versions.sqlite"))?;
         let alternate_guide = exchanges.contains(&workshop::ExchangeWindow::GUIDE_EVENT)
@@ -2476,6 +2491,13 @@ impl Gateway {
         }
         if let Some(lib) = self.pack.as_ref().and_then(|p| p.dlc.as_ref()) {
             identity["story_dlc"] = json!(lib.pin()?);
+        }
+        if let Some(layer) = self.patch_layer()
+            && !layer.ids.is_empty()
+        {
+            identity["patches"] = json!(layer.pin);
+            data_version += 1 + u64::from_str_radix(&layer.pin[..6], 16)?;
+            ensure!(data_version <= i32::MAX as u64, "patch version overflow");
         }
         if let Some(assets) = self.story_assets() {
             identity["story_assets"] = json!(assets.pin);
@@ -2531,7 +2553,7 @@ impl Gateway {
                             master,
                             &projection,
                             &self.missions,
-                            self.config.business.economy == "offline_boosted",
+                            self.config.business.boosted(),
                             at,
                             catalog,
                             quest_view,
@@ -3331,13 +3353,7 @@ pub fn verify_bootstrap(config: &Config, path: &std::path::Path) -> Result<Value
         .business
         .story_runtime
         .as_ref()
-        .map(|path| {
-            story_engine::Engine::load(
-                path,
-                &source_sha,
-                config.business.economy == "offline_boosted",
-            )
-        })
+        .map(|path| story_engine::Engine::load(path, &source_sha, config.business.boosted()))
         .transpose()?;
     let quest_view = story_engine
         .as_ref()
@@ -3346,7 +3362,7 @@ pub fn verify_bootstrap(config: &Config, path: &std::path::Path) -> Result<Value
         &source,
         &projection,
         &mission::Policy::load(&source)?,
-        config.business.economy == "offline_boosted",
+        config.business.boosted(),
         at,
         catalog
             .as_ref()

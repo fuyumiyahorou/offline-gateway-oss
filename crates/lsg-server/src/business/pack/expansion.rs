@@ -3,7 +3,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::fs;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     format: u32,
@@ -18,7 +18,7 @@ struct Manifest {
     extra: i64,
 }
 
-fn hash(path: &Path) -> Result<String> {
+pub(super) fn hash(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
     std::io::copy(&mut file, &mut hash)?;
@@ -110,10 +110,16 @@ fn validate(conn: &Connection, m: &Manifest) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn open(config: &Config, dir: &Path) -> Result<(Connection, Option<Value>)> {
+pub(super) fn open(
+    config: &Config,
+    dir: &Path,
+) -> Result<(Connection, Option<Value>, patches::Layer)> {
     let base = dir.join("runtime_master.sqlite");
     let conn = Connection::open_with_flags(&base, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY")?;
     let mut pin = None;
+    let mut mounted = None;
+    let patch_root = config.byo.layout.as_ref().map(|p| p.join("patches"));
     for story in &config.business.story_mounts {
         let Some(parent) = story.parent() else {
             continue;
@@ -164,23 +170,36 @@ pub(super) fn open(config: &Config, dir: &Path) -> Result<(Connection, Option<Va
         // Keep indexed point reads on both sides. Canonical tables are replaced as a unit.
         conn.execute_batch(
             "
-            CREATE TEMP VIEW records AS
+            CREATE TEMP VIEW original AS
             SELECT kind,id,payload FROM addon.records
             UNION ALL SELECT b.kind,b.id,b.payload FROM main.records b
             WHERE NOT EXISTS (SELECT 1 FROM addon.records a WHERE a.kind=b.kind AND a.id=b.id);
-            CREATE TEMP VIEW canonical AS
+            CREATE TEMP VIEW original_view AS
             SELECT name,part,data FROM addon.canonical
             UNION ALL SELECT b.name,b.part,b.data FROM main.canonical b
             WHERE NOT EXISTS (SELECT 1 FROM addon.canonical a WHERE a.name=b.name);
         ",
         )?;
-        validate(&conn, &m)?;
+        mounted = Some(m.clone());
         pin = Some(
             json!({"delta":m.delta,"key":[story.file_name().and_then(|n| n.to_str()).context("story name")?,m.servant,m.pool,m.pickup,m.collateral,m.extra]}),
         );
     }
+    let layer = if let Some(root) = patch_root
+        && root.try_exists()?
+    {
+        patches::apply(&conn, &root, &base, pin.as_ref())?
+    } else {
+        patches::Layer::default()
+    };
+    if let Some(manifest) = mounted {
+        if layer.ids.is_empty() {
+            conn.execute_batch("CREATE TEMP VIEW records AS SELECT * FROM original;CREATE TEMP VIEW canonical AS SELECT * FROM original_view;")?;
+        }
+        validate(&conn, &manifest)?;
+    }
     conn.execute_batch("PRAGMA cache_size=-512; PRAGMA query_only=ON")?;
-    Ok((conn, pin))
+    Ok((conn, pin, layer))
 }
 
 pub(crate) const REQUIRED: &str = "story:required-expansion-v1";

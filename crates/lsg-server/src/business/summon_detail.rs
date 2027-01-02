@@ -77,14 +77,15 @@ pub fn render(
     per_draw: i64,
     title: &str,
     a1: bool,
-    boosted: bool,
+    mode: economy_rules::Economy,
 ) -> Result<String> {
     ensure!(
         matches!(per_draw, 5 | 10) && !title.trim().is_empty(),
         "source-bound detail Mana/title required"
     );
-    let category_total = pool.category_weights.values().try_fold(0_u128, |v, n| {
-        v.checked_add(*n as u128)
+    let boosted = mode != economy_rules::Economy::Canonical;
+    let category_total = pool.category_weights.keys().try_fold(0_u128, |v, key| {
+        v.checked_add(pool.category_weight(key, mode).context("category")? as u128)
             .context("detail category weights overflow")
     })?;
     ensure!(
@@ -100,7 +101,7 @@ pub fn render(
             .filter(|r| r["id"] == pickup["giftId"])
             .collect();
         ensure!(
-            gifts.len() == 1 && gifts[0]["type"] == 1,
+            !gifts.is_empty() && gifts[0]["type"] == 1 && gifts.iter().all(|v| *v == gifts[0]),
             "detail pickup gift binding"
         );
         featured.insert(n(gifts[0], "objectId")?);
@@ -114,9 +115,8 @@ pub fn render(
         ("ce4", crate::byo::label("Gear 4")),
         ("ce3", crate::byo::label("Gear 3")),
     ] {
-        let weight = *pool
-            .category_weights
-            .get(category)
+        let weight = pool
+            .category_weight(category, mode)
             .context("detail category weight")? as u128;
         // Pool::batch draws a category first, then a ticket within it.
         // Different categories may use independent integer scales.
@@ -332,7 +332,11 @@ pub(super) async fn handle(
         let (active, chapter_keys) =
             catalog.active_with_chapters(&gateway.master, &slot.tables, &mut counters, at)?;
         ensure!(
-            counters == slot.counters,
+            slot.counters
+                .iter()
+                .all(|(k, v)| counters.get(k) == Some(v))
+                && counters.iter().all(|(k, v)| slot.counters.contains_key(k)
+                    || (k.starts_with("catalog:remaining:") && *v == 0)),
             "detail cannot initialize or rotate catalogue counters"
         );
         ensure!(
@@ -362,7 +366,7 @@ pub(super) async fn handle(
                 .or_else(|| native["name"].as_str())
                 .context("native detail name")?,
             display_title.is_some(),
-            gateway.config.business.economy == "offline_boosted",
+            economy_rules::Economy::parse(&gateway.config.business.economy)?,
         )
     })();
     match outcome {

@@ -127,13 +127,37 @@ pub(super) fn issue_staged(
         chapter_policy,
     } = request;
     let welfare = domain == "welfare";
+    let trial = domain == "trial";
     let interlude = domain == "interlude";
     let servant = domain == "servant";
     ensure!(
-        ["main", "interlude", "servant", "grand", "welfare"].contains(&domain),
+        ["main", "interlude", "servant", "grand", "welfare", "trial"].contains(&domain),
         "known story delivery domain"
     );
     let war = quest_war::war(master, q)?;
+    if trial {
+        let source = pack::group(master, "mstGift", 15000)?;
+        let mut expected = source
+            .first()
+            .cloned()
+            .context("New Year trial source gift")?;
+        ensure!(source.len() == 1, "unique New Year trial source gift");
+        if boosted {
+            story_item_rewards::ClearRule::from(false).scale(&mut expected)?;
+        }
+        ensure!(
+            q == quest_catalog::NEW_YEAR_TRIAL
+                && p == 1
+                && war == Some(9999)
+                && gifts.len() == 1
+                && expected["id"] == 15000
+                && expected["type"] == 2
+                && expected["objectId"] == 4001
+                && expected["num"] == if boosted { 5 } else { 1 }
+                && gifts[0] == expected,
+            "exact New Year trial ticket required"
+        );
+    }
     if welfare {
         ensure!(
             q == quest_catalog::EMBER
@@ -182,6 +206,7 @@ pub(super) fn issue_staged(
             || servant_scope
             || grand
             || welfare
+            || trial
             || historical::family(master, q).is_some())
             && !(850..=856).contains(&(q % 1000000)),
         "outside versioned story delivery"

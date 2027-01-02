@@ -129,6 +129,32 @@ fn clear_gifts(
     }
     Ok(gifts)
 }
+// Trial setup may already have advanced questPhase to 1 while clearNum remains 0.
+// Preserve its first-clear ticket through the final battle result.
+fn trial_first_clear_gifts(master: &Value, old: &Value, gifts: &mut Vec<Value>) -> Result<()> {
+    if old["clearNum"] == 0 && gifts.is_empty() {
+        let source = pack::group(master, "mstGift", 15000)?;
+        ensure!(source.len() == 1, "unique New Year trial source gift");
+        gifts.extend(source);
+    }
+    Ok(())
+}
+#[test]
+fn trial_ticket_survives_setup_without_duplicate_rewards() -> Result<()> {
+    let gift = json!({"id":15000,"type":1,"num":1});
+    let master = json!({"mstGift":[gift]});
+    let pending = json!({"questPhase":1,"clearNum":0});
+    let mut gifts = Vec::new();
+    trial_first_clear_gifts(&master, &pending, &mut gifts)?;
+    trial_first_clear_gifts(&master, &pending, &mut gifts)?;
+    assert_eq!(gifts, vec![gift]);
+    gifts.clear();
+    trial_first_clear_gifts(&master, &json!({"questPhase":1,"clearNum":1}), &mut gifts)?;
+    assert!(gifts.is_empty());
+    assert!(trial_first_clear_gifts(&json!({"mstGift":[]}), &pending, &mut gifts).is_err());
+    Ok(())
+}
+
 // A mixed history clear can award recruitment and points together. Route
 // only master-bound points belonging to this family through the same
 // inventory path used for item-only history clears.
@@ -185,6 +211,7 @@ fn history_points_require_the_exact_family_gift() -> Result<()> {
 }
 
 fn progress_clear(
+    private: bool,
     master: &Value,
     tables: Value,
     counters: &BTreeMap<String, i64>,
@@ -196,22 +223,15 @@ fn progress_clear(
     let free = rows(master, "mstQuest")?
         .iter()
         .any(|r| r["id"] == request.key.0 && r["type"] == 2);
-    for gift in &mut gifts {
-        if boosted {
-            let rate = if gift["type"] == 2 && gift["objectId"] == 2 {
-                if free { 30 } else { 10 }
-            } else if gift["type"] == 2 && gift["objectId"] == 4001 {
-                5
-            } else {
-                1
-            };
-            gift["num"] = json!(
-                gift["num"]
-                    .as_i64()
-                    .context("Free gift amount")?
-                    .checked_mul(rate)
-                    .context("Free gift overflow")?
-            );
+    let rule = story_item_rewards::ClearRule::for_quest(
+        master,
+        request.key.0,
+        private && boosted && request.domain == "main",
+        boosted && free,
+    )?;
+    if boosted {
+        for gift in &mut gifts {
+            rule.scale(gift)?;
         }
     }
     // The post-teaching phases retain the source's direct EXP-card first-clear
@@ -228,7 +248,7 @@ fn progress_clear(
                     std::slice::from_ref(gift),
                     at,
                     boosted,
-                    false,
+                    rule,
                 )?;
                 display.push(json!({"type":2,"objectId":gift["objectId"],"num":infos[0]["num"],"userSvtId":0,"isNew":false,"isGetEffect":false,"limitCount":gift["limitCount"],"isSkipSvtDetail":false,"overwriteTitleSprite":null}));
                 continue;
@@ -359,14 +379,8 @@ fn progress_clear(
     }
     let direct = ordinary;
     if !direct.is_empty() {
-        let (_, infos) = story_item_rewards::apply_to(
-            master,
-            &mut after,
-            &direct,
-            at,
-            boosted,
-            boosted && free,
-        )?;
+        let (_, infos) =
+            story_item_rewards::apply_to(master, &mut after, &direct, at, boosted, rule)?;
         ensure!(
             infos.as_array().is_some_and(|v| v.len() == direct.len()),
             "clear item display coverage"
@@ -2629,6 +2643,8 @@ pub(super) struct Engine {
     pin: String,
     ap_quote_source_pin: String,
     post_missions: post_battle_missions::Policy,
+    #[serde(skip)]
+    pub(super) private_boosted: bool,
     boosted: bool,
     difficulty: String,
 }
@@ -2841,6 +2857,7 @@ impl Engine {
             .context("result quest identity")?;
         if mystic(q)
             || quest_catalog::daily(q)
+            || quest_catalog::trial(q)
             || [quest_catalog::EMBER, quest_catalog::QP].contains(&q)
         {
             success["oldUserEquip"] = json!(selected);
@@ -3001,6 +3018,7 @@ impl Engine {
             ["daily", "welfare"].contains(&domain)
                 || domain == "history" && historical::family(master, q).is_some()
                 || domain == "mystic" && mystic(q)
+                || domain == "trial" && quest_catalog::trial(q)
                 || extended.is_some()
                 || domain == "pre-russia" && (pre_free(master, q)? || main.is_some()),
             "victory lifecycle requires its domain adapter"
@@ -3077,6 +3095,9 @@ impl Engine {
             .max()
             .context("last quest phase")?;
         let mut clear_gifts = clear_gifts(master, progress_entry, &old, p, last)?;
+        if domain == "trial" && q == quest_catalog::NEW_YEAR_TRIAL && p == 1 && p == last {
+            trial_first_clear_gifts(master, &old, &mut clear_gifts)?;
+        }
         if historical::family(master, q).is_some() {
             historical::guard_clear(tables, counters, &mut clear_gifts, (q, p))?;
         }
@@ -3199,7 +3220,8 @@ impl Engine {
         // empty batch has no delivery work, just like post-teaching phases.
         if (domain == "pre-russia"
             || extended.is_some()
-            || domain == "history" && clear_gifts.iter().any(|g| g["type"] != 2))
+            || domain == "history" && clear_gifts.iter().any(|g| g["type"] != 2)
+            || domain == "trial")
             && !((q == 1000003 || receipt["parallel_replay_rewards"] == true)
                 && clear_gifts.is_empty())
         {
@@ -3210,6 +3232,9 @@ impl Engine {
                 tables.clone()
             };
             let (after, next_counts, infos) = progress_clear(
+                self.private_boosted
+                    && receipt["parallel_replay_rewards"] != true
+                    && domain != "history",
                 master,
                 staged,
                 counters,
@@ -3219,7 +3244,9 @@ impl Engine {
                     at,
                     gifts: &clear_gifts,
                     chapter: old["clearNum"] == 0 && receipt["parallel_replay_rewards"] != true,
-                    domain: if domain == "servant" {
+                    domain: if domain == "trial" {
+                        "trial"
+                    } else if domain == "servant" {
                         "servant"
                     } else if domain == "main-interlude" {
                         "interlude"
@@ -3342,6 +3369,7 @@ impl Engine {
             pin: pin.into(),
             ap_quote_source_pin: battle_main::quote_source_pin(master)?,
             post_missions: post_battle_missions::Policy::load(master)?,
+            private_boosted: false,
             boosted,
             difficulty: "normal".into(),
         })
@@ -3443,6 +3471,21 @@ impl Engine {
             "mystic"
         } else if quest_catalog::daily(q) {
             "daily"
+        } else if quest_catalog::trial(q) {
+            ensure!(p == 1 && variant == 0, "trial phase and enemy variant");
+            ensure!(
+                rows(tables, "userQuest")?.iter().any(|r| {
+                    r["questId"] == 1000011 && r["clearNum"].as_i64().is_some_and(|n| n > 0)
+                }),
+                "trial requires intro clear"
+            );
+            ensure!(
+                !rows(tables, "userQuest")?.iter().any(|r| {
+                    r["questId"] == q && r["clearNum"].as_i64().is_some_and(|n| n > 0)
+                }),
+                "trial already cleared"
+            );
+            "trial"
         } else if [quest_catalog::EMBER, quest_catalog::QP].contains(&q) {
             "welfare"
         } else if pre_free(master, q)? {
@@ -3861,7 +3904,7 @@ impl Engine {
             self.runtime.encounter(kind, parent, p, variant)?
         };
         let q = parent;
-        if kind == "pre-russia" || extended.is_some() || kind == "history" {
+        if kind == "pre-russia" || extended.is_some() || kind == "history" || kind == "trial" {
             let old = rows(tables, "userQuest")?
                 .iter()
                 .find(|r| r["questId"] == q)
@@ -3873,6 +3916,9 @@ impl Engine {
                 .max()
                 .context("Free last phase preflight")?;
             let mut gifts = clear_gifts(master, progress_entry, old, p, last)?;
+            if kind == "trial" && q == quest_catalog::NEW_YEAR_TRIAL && p == 1 && p == last {
+                trial_first_clear_gifts(master, old, &mut gifts)?;
+            }
             if historical::family(master, q).is_some() {
                 historical::guard_clear(tables, &mut preview_counts, &mut gifts, (q, p))?;
             }
@@ -3883,6 +3929,7 @@ impl Engine {
             };
             if !gifts.is_empty() && (kind != "history" || gifts.iter().any(|g| g["type"] != 2)) {
                 (preview, preview_counts, _) = progress_clear(
+                    self.private_boosted && !replay && kind != "history",
                     master,
                     preview,
                     counters,
@@ -3892,7 +3939,9 @@ impl Engine {
                         at,
                         gifts: &gifts,
                         chapter: !replay && (old.is_null() || old["clearNum"] == 0),
-                        domain: if kind == "servant" {
+                        domain: if kind == "trial" {
+                            "trial"
+                        } else if kind == "servant" {
                             "servant"
                         } else if kind == "main-interlude" {
                             "interlude"

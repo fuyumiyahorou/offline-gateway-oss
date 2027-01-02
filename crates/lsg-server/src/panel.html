@@ -17,6 +17,7 @@ output{display:block;margin:.7rem 0}pre{white-space:pre-wrap;overflow-wrap:anywh
 <form id="access"><label>Admin key <input id="token" required type="password" autocomplete="off"></label>
 <button>Sign in</button></form>
 <div id="controls" hidden>
+<p id="economy">经济规则 · 原版 / 懒狗 / 超懒狗</p>
 <button data-action="status">Refresh status</button><button data-action="reload">Reload glossary</button>
 <button data-action="logout">Sign out</button>
 </div>
@@ -38,6 +39,7 @@ async function send(action){
     if(action==="login")session=data.session
     if(action==="logout")session=""
     byId("result").textContent=session?"Session active":"Signed out"
+    if(action==="status")byId("economy").textContent="当前经济规则 · "+({canonical:"原版",offline_boosted:"懒狗",private_boosted:"超懒狗"}[data.mode]??data.mode)
     byId("details").textContent=action==="status"?JSON.stringify(data,null,2):""
     if(action==="login"||action==="reload")await send("status")
   }catch(e){byId("result").textContent=e.message;session="";byId("details").textContent=""}

@@ -50,6 +50,8 @@ pub struct Engine {
     heroine: Value,
     template: Value,
     pin: String,
+    #[serde(skip)]
+    pub(super) private_boosted: bool,
     boosted: bool,
     client_projection: Option<quest_view::Plan>,
 }
@@ -100,6 +102,7 @@ impl Engine {
             heroine: manifest.heroine_policy,
             template: templates["result_success"].clone(),
             pin: pin.into(),
+            private_boosted: false,
             boosted,
         })
     }
@@ -485,20 +488,18 @@ impl Engine {
         if replay {
             gifts = parallel_replay::rewards::gifts(master, &gifts, true)?.0;
         }
+        let rule = story_item_rewards::ClearRule::for_quest(
+            master,
+            q,
+            self.private_boosted
+                && self.boosted
+                && !replay
+                && matches!(domain, "pre-russia" | "post-russia"),
+            false,
+        )?;
         if self.boosted {
             for gift in &mut gifts {
-                let rate = if gift["type"] == 2 && gift["objectId"] == 2 {
-                    10
-                } else if gift["type"] == 2 && gift["objectId"] == 4001 {
-                    5
-                } else {
-                    1
-                };
-                gift["num"] = json!(
-                    n(gift, "num")?
-                        .checked_mul(rate)
-                        .context("narrative gift scale overflow")?
-                );
+                rule.scale(gift)?;
             }
         }
         let mut entry = t.clone();
@@ -550,7 +551,7 @@ impl Engine {
             },
         )?;
         let (mut after, _, _) =
-            story_item_rewards::apply(master, &after, &direct, at, self.boosted, false)?;
+            story_item_rewards::apply(master, &after, &direct, at, self.boosted, rule)?;
         let existing = rows(&after, "userQuest")?
             .iter()
             .position(|r| r["questId"] == q);

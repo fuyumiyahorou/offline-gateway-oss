@@ -243,7 +243,7 @@ pub fn draw(
     if raw_count == 1 {
         counters.insert(bonus_key, (old_bonus + 1) % 10);
     }
-    let pity_key = if mode == Economy::OfflineBoosted && pool.pickup_target_svt_id > 0 {
+    let pity_key = if mode != Economy::Canonical && pool.pickup_target_svt_id > 0 {
         "global_pickup_pity".into()
     } else {
         name.clone()

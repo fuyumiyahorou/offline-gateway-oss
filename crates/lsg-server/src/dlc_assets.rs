@@ -241,6 +241,27 @@ impl Assets {
             files,
         })))
     }
+    pub(crate) fn check_routes(
+        &self,
+        c: &Config,
+        patches: &crate::business::pack::patches::Layer,
+    ) -> Result<()> {
+        let prefix = c
+            .assets
+            .index_route
+            .strip_suffix("AssetStorage.txt")
+            .context("asset prefix")?;
+        for route in patches.files.keys() {
+            let file = route
+                .strip_prefix(prefix)
+                .or_else(|| route.strip_prefix(ANDROID_PREFIX));
+            ensure!(
+                !file.is_some_and(|name| self.files.contains_key(name)),
+                "patch would shadow mounted DLC asset"
+            );
+        }
+        Ok(())
+    }
     pub fn layer(self: Arc<Self>, router: Router, c: &Config) -> Result<Router> {
         let prefix = c
             .assets

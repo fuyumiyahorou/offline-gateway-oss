@@ -377,6 +377,7 @@ impl Engine {
         progress["updatedAt"] = json!(at);
         if !gifts.is_empty() {
             let (after, counts, infos) = progress_clear(
+                self.private_boosted,
                 master,
                 tables.clone(),
                 counters,

@@ -362,12 +362,36 @@ pub fn edit(
         "/tutorial/eventSet" | "/tutorial/eventFlagSet" => {
             let event = number(fields, "eventId")?;
             let flag = number(fields, "flagId")?;
+            // The 2027 trial uses its event opening flag before battle setup,
+            // although the official master has no mstEventTutorial row for it.
+            let trial_opening = path == "/tutorial/eventFlagSet"
+                && event == 80658
+                && flag == 1
+                && master["mstEvent"].as_array().is_some_and(|events| {
+                    events.iter().any(|row| {
+                        row["id"] == event
+                            && row["type"] == 12
+                            && row["startedAt"].as_i64().is_some_and(|start| start <= at)
+                            && row["endedAt"].as_i64().is_some_and(|end| at < end)
+                    })
+                })
+                && master["mstQuestGroup"].as_array().is_some_and(|groups| {
+                    groups.iter().any(|row| {
+                        row["groupId"] == event && row["questId"] == quest_catalog::NEW_YEAR_TRIAL
+                    })
+                })
+                && master["mstQuest"].as_array().is_some_and(|quests| {
+                    quests
+                        .iter()
+                        .any(|row| row["id"] == quest_catalog::NEW_YEAR_TRIAL && row["type"] == 5)
+                });
             ensure!(
                 (1..=128).contains(&flag)
                     && (rows(master, "mstEventTutorial")?
                         .iter()
                         .any(|r| r["eventId"] == event
                             && (r["flagType"] == flag || r["num"] == flag))
+                        || trial_opening
                         || (event, flag) == (80355, 1)
                         || (path == "/tutorial/eventFlagSet"
                             && flag == 1
@@ -1132,5 +1156,46 @@ fn purchased_tutorial_is_scoped_and_preserves_existing_flags() -> Result<()> {
         assert_eq!(t["userEvent"][0]["tutorial"], 2);
         assert_eq!(t["userEvent"][0]["tutorial2"], 8);
     }
+    Ok(())
+}
+
+#[test]
+fn trial_opening_flag_requires_official_event_and_quest_link() -> Result<()> {
+    let master = json!({
+        "mstEventTutorial": [],
+        "mstEvent": [{"id":80658,"type":12,"startedAt":1798729200_i64,"endedAt":1799985599_i64}],
+        "mstQuestGroup": [{"groupId":80658,"questId":quest_catalog::NEW_YEAR_TRIAL}],
+        "mstQuest": [{"id":quest_catalog::NEW_YEAR_TRIAL,"type":5}],
+    });
+    let base = json!({"userGame":[{"userId":9}],"userEvent":[]});
+    let fields: Fields = serde_json::from_value(json!({"eventId":80658,"flagId":1}))?;
+    let at = 1798730000;
+    for (path, event, flag, time) in [
+        ("/tutorial/eventSet", 80658, 1, at),
+        ("/tutorial/eventFlagSet", 80658, 2, at),
+        ("/tutorial/eventFlagSet", 80659, 1, at),
+        ("/tutorial/eventFlagSet", 80658, 1, 1799985599),
+    ] {
+        let mut tables = base.clone();
+        let bad: Fields = serde_json::from_value(json!({"eventId":event,"flagId":flag}))?;
+        assert!(edit(&master, &mut tables, path, &bad, time).is_err());
+        assert_eq!(tables, base);
+    }
+    let mut missing_link = master.clone();
+    missing_link["mstQuestGroup"] = json!([]);
+    let mut tables = base.clone();
+    assert!(
+        edit(
+            &missing_link,
+            &mut tables,
+            "/tutorial/eventFlagSet",
+            &fields,
+            at
+        )
+        .is_err()
+    );
+    edit(&master, &mut tables, "/tutorial/eventFlagSet", &fields, at)?;
+    assert_eq!(tables["userEvent"][0]["eventId"], 80658);
+    assert_eq!(tables["userEvent"][0]["tutorial"], 2);
     Ok(())
 }

@@ -2,6 +2,10 @@
 use super::*;
 pub const EMBER: i64 = 920200001;
 pub const QP: i64 = 920200002;
+pub const NEW_YEAR_TRIAL: i64 = 94167301;
+pub fn trial(id: i64) -> bool {
+    id == NEW_YEAR_TRIAL
+}
 pub(super) fn source(id: i64) -> i64 {
     match id {
         EMBER => 94061635,

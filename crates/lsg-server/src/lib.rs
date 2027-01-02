@@ -241,7 +241,8 @@ pub fn router_shared(
     }
     if config.business.enabled {
         let gateway = match gateway {
-            None if dlc_assets::Assets::has_menu(config)
+            None if config.byo.layout.is_some()
+                || dlc_assets::Assets::has_menu(config)
                 || config.business.story_assets.is_some()
                 || !config.business.story_mounts.is_empty() =>
             {
@@ -258,6 +259,38 @@ pub fn router_shared(
                 .story_assets()
         {
             router = assets.layer(router, config)?;
+        }
+        if let Some(g) = &gateway
+            && let Some(layer) = g
+                .lock()
+                .map_err(|_| anyhow::anyhow!("gateway lock"))?
+                .patch_layer()
+            && !layer.files.is_empty()
+        {
+            router = router.layer(middleware::from_fn(move |req: Request, next: Next| {
+                let bytes = layer.files.get(req.uri().path()).cloned();
+                async move {
+                    if let Some(bytes) = bytes {
+                        let len = bytes.len();
+                        let body = match *req.method() {
+                            axum::http::Method::GET => axum::body::Body::from(bytes),
+                            axum::http::Method::HEAD => axum::body::Body::empty(),
+                            _ => {
+                                return Response::builder()
+                                    .status(405)
+                                    .body(axum::body::Body::empty())
+                                    .unwrap();
+                            }
+                        };
+                        return Response::builder()
+                            .header("content-length", len)
+                            .header("content-type", "application/octet-stream")
+                            .body(body)
+                            .unwrap();
+                    }
+                    next.run(req).await
+                }
+            }));
         }
         router = router.merge(match gateway {
             Some(g) => business::shared_router(g)?,

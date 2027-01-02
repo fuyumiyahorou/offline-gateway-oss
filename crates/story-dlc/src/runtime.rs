@@ -105,7 +105,13 @@ pub fn attach(router: Router, c: &lsg_config::Config) -> Result<Router> {
         None => router,
     })
 }
+pub fn inspect(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
+    mount_impl(c, true)
+}
 pub fn mount(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
+    mount_impl(c, false)
+}
+fn mount_impl(c: &lsg_config::Config, preview: bool) -> Result<Option<Arc<Library>>> {
     let mut packs = Map::new();
     let mut ids = Map::new();
     for root in &c.business.story_mounts {
@@ -206,10 +212,14 @@ pub fn mount(c: &lsg_config::Config) -> Result<Option<Arc<Library>>> {
         "configure story_accounts"
     );
     let dir = c.runtime.root.join("story-dlc");
-    fs::create_dir_all(&dir)?;
-    let path = dir.join("progress.sqlite");
-    let fresh = !path.try_exists()?;
-    let db = Connection::open(path)?;
+    let (db, fresh) = if preview {
+        (Connection::open_in_memory()?, true)
+    } else {
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("progress.sqlite");
+        let fresh = !path.try_exists()?;
+        (Connection::open(path)?, fresh)
+    };
     if fresh {
         db.execute_batch("BEGIN; PRAGMA application_id=1398035026;
  CREATE TABLE progress(account TEXT,pack TEXT,identity TEXT,data BLOB NOT NULL,PRIMARY KEY(account,pack)); COMMIT;")?;

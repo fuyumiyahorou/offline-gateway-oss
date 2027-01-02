@@ -8,9 +8,15 @@ use lsg_config::Config;
 use std::sync::{Arc, Mutex};
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
-    let path = std::env::args_os()
-        .nth(1)
-        .context("usage: lsg-server <config.toml>")?;
+    let path = match std::env::args_os().nth(1) {
+        Some(p) => p,
+        None => std::env::current_exe()?
+            .parent()
+            .and_then(|p| p.parent())
+            .context("gateway directory")?
+            .join("config.toml")
+            .into_os_string(),
+    };
     if path == "--init-synthetic" {
         return lsg_server::synthetic::create(std::path::Path::new(
             &std::env::args_os().nth(2).context("new output directory")?,
@@ -61,6 +67,10 @@ async fn main() -> Result<()> {
         },
     );
     lsg_server::byo::install_with_report(&config, cmd.as_deref() == Some("--check-byo"))?;
+    if cmd.as_deref() == Some("--check-layout") {
+        println!("{}", lsg_server::business::pack::inspect(&config, true)?);
+        return Ok(());
+    }
     if cmd.as_deref() == Some("--check-byo") {
         lsg_server::business::pack::check_byo(&config)?;
         println!("OK BYO runtime profile and model labels");
@@ -173,15 +183,21 @@ async fn main() -> Result<()> {
                 async move { m.observe(req, next).await }
             },
         ));
+    let key_root = config
+        .byo
+        .layout
+        .as_ref()
+        .map(|p| p.join("keys"))
+        .unwrap_or_else(|| root.clone());
     let tls_port = config.network.tls_port.unwrap_or(config.network.game_port);
     anyhow::ensure!(
-        config.network.tls_port.is_none() || root.join("private-tls.json").is_file(),
+        config.network.tls_port.is_none() || key_root.join("private-tls.json").is_file(),
         "configured TLS requires private-tls.json"
     );
     if cmd.as_deref() == Some("--check") {
         lsg_crypto_codec::decode_index(&std::fs::read(&config.assets.index)?)?;
         let _tls =
-            private_tls::bind(&root, [tls_port, config.network.companion_port], mobile).await?;
+            private_tls::bind(&key_root, [tls_port, config.network.companion_port], mobile).await?;
         if let Some(g) = &gateway {
             g.lock()
                 .map_err(|_| anyhow::anyhow!("gateway lock"))?
@@ -206,12 +222,12 @@ async fn main() -> Result<()> {
         });
     }
     let mut b = a.clone();
-    let key = std::fs::read_to_string(root.join("admin.key"))
+    let key = std::fs::read_to_string(key_root.join("admin.key"))
         .unwrap_or_default()
         .trim()
         .to_owned();
     let private =
-        private_tls::bind(&root, [tls_port, config.network.companion_port], mobile).await?;
+        private_tls::bind(&key_root, [tls_port, config.network.companion_port], mobile).await?;
     anyhow::ensure!(!mobile || private.is_some(), "missing mobile TLS");
     let secure_game = match &gateway {
         Some(g) if !mobile && private.is_some() => {

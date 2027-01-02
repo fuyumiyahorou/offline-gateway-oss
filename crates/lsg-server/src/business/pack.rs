@@ -14,16 +14,21 @@ pub(super) fn phone_master(root: &Path) -> Result<Value> {
 }
 /// Read only pack metadata. Never open a slot, bind a port or create state.
 pub fn check_byo(config: &Config) -> Result<()> {
+    inspect(config, false).map(|_| ())
+}
+pub fn inspect(config: &Config, full: bool) -> Result<Value> {
     let dir = config
         .business
         .runtime_pack
         .as_ref()
         .context("--check-byo requires business.runtime_pack")?;
-    let (conn, _) = expansion::open(config, dir)?;
+    let (conn, mounted, layer) = expansion::open(config, dir)?;
     let db = Arc::new(Mutex::new(conn));
     let h: Header = read(&db, "meta", &"header")?;
     ensure!(
-        h.format == 3 && h.lang == config.language.profile && h.mode == config.business.economy,
+        h.format == 3
+            && h.lang == config.language.profile
+            && h.mode == config.business.pack_economy(),
         "runtime profile mismatch"
     );
     let battle: Option<battle_engine::Engine> = read(&db, "meta", &"battle")?;
@@ -31,7 +36,81 @@ pub fn check_byo(config: &Config) -> Result<()> {
         e.check_byo()?;
         check_pack_bindings(&db)?;
     }
-    Ok(())
+    if !full {
+        return Ok(Value::Null);
+    }
+    let expansion = mounted.unwrap_or(Value::Null);
+    let slots = Gateway::published_slots(config)?;
+    for entry in &slots {
+        let hot =
+            Connection::open_with_flags(&entry.hot, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        expansion::validate_dependency(
+            metadata(&hot, expansion::REQUIRED)?.as_deref(),
+            &expansion,
+        )?;
+    }
+    let library = story_dlc::inspect(config)?;
+    let native = crate::dlc_assets::Assets::load(config, library.as_deref())?;
+    if let Some(assets) = &native {
+        assets.check_routes(config, &layer)?;
+    }
+    let ids = library
+        .as_ref()
+        .map(|l| l.native_packs())
+        .unwrap_or_default();
+    let pools: Option<summon_rules::Catalog> = read(&db, "meta", &"summon")?;
+    let extra = pools.map(|c| c.expansion_pools).unwrap_or_default();
+    let bundled: bool = db.lock().map_err(|_| anyhow::anyhow!("pack"))?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM records WHERE kind='meta' AND id=?)",
+        [rmp_serde::to_vec("history")?],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        bundled == config.business.historical_events,
+        "history switch and runtime must match"
+    );
+    let mut menu = Pack {
+        native_rows: match &library {
+            Some(lib) => serde_json::to_value(lib.overlay()?)?,
+            None => Value::Null,
+        },
+        dlc: library,
+        assets: native.clone(),
+        readers: 0,
+        history: None,
+        layer: None,
+        db,
+        dir: dir.into(),
+        identity: h.projection,
+        quest: h.quest,
+        tables: h.tables,
+        patches: Arc::new(layer),
+    };
+    menu.mount_menu(bundled)?;
+    let mut entries = Vec::new();
+    if menu.native_rows["mstWar"].is_array() {
+        let mut wars = menu.projected_table("mstWar")?;
+        let base = wars.as_array_mut().context("wars")?;
+        let added = &menu.native_rows["mstWar"];
+        kaleidoscope::migrate(
+            "mstWar",
+            base,
+            added,
+            menu.readers > 0 || native.as_ref().is_some_and(|v| v.gate_art),
+        )?;
+        for row in base
+            .iter()
+            .chain(added.as_array().context("additional wars")?)
+        {
+            if row["id"] == 17_500_000 || row["parentWarId"] == 17_500_000 {
+                entries.push(json!([row["id"], row["parentWarId"], row["bannerId"]]));
+            }
+        }
+    }
+    let layer = &menu.patches;
+    Ok(
+        json!({"menu":entries,"readers":menu.readers,"economy":config.business.display_economy(),"profile":h.mode,"language":h.lang,"slots":slots.len(),"patches":layer.ids,"asset_routes":layer.files.len(),"patch_pin":layer.pin,"story":ids,"native":native.map(|n|n.pin.clone()),"expansion":expansion,"pools":extra}),
+    )
 }
 
 fn check_pack_bindings(db: &Shared) -> Result<()> {
@@ -204,6 +283,37 @@ pub struct Header {
     panel: BTreeMap<i64, (i64, i64)>,
 }
 pub(super) mod expansion;
+pub(crate) mod patches;
+const GROUP_KEYS: &[(&str, &str)] = &[
+    ("mstCommonRelease", "id"),
+    ("mstGift", "id"),
+    ("mstSvtLimit", "svtId"),
+    ("mstGachaPickup", "id"),
+    ("mstGachaExtraGift", "gachaId"),
+    ("mstQuest", "id"),
+    ("mstQuestPhase", "questId"),
+    ("mstQuestPhaseDetail", "questId"),
+    ("mstQuestRelease", "questId"),
+    ("mstEventQuest", "questId"),
+    ("mstQuestGroup", "questId"),
+    ("mstSvt", "id"),
+    ("mstSpot", "id"),
+    ("mstQuestAdd", "questId"),
+    ("mstQuestPhaseIndividuality", "questId"),
+    ("mstSkill", "id"),
+    ("mstSvtPassiveSkill", "svtId"),
+    ("mstSvtSkill", "svtId"),
+    ("mstSvtSkillAdd", "svtId"),
+    ("mstSvtLimitAdd", "svtId"),
+    ("mstSvtTreasureDevice", "svtId"),
+    ("mstSvtIndividuality", "svtId"),
+    ("mstSvtTreasureDeviceAdd", "svtId"),
+    ("mstSvtSkillRelease", "svtId"),
+    ("mstSvtTreasureDeviceRelease", "svtId"),
+    ("mstSvtAppendPassiveSkill", "svtId"),
+    ("npcFollower", "questId"),
+    ("npcSvtFollower", "id"),
+];
 mod projection;
 pub fn repair_display(name: &str, rows: &mut Value, war: &Value) -> Result<()> {
     match name {
@@ -214,6 +324,7 @@ pub fn repair_display(name: &str, rows: &mut Value, war: &Value) -> Result<()> {
 }
 #[derive(Clone)]
 pub(super) struct Pack {
+    pub(crate) patches: Arc<patches::Layer>,
     pub(super) dlc: Option<Arc<story_dlc::Library>>,
     pub(crate) assets: Option<Arc<crate::dlc_assets::Assets>>,
     pub(super) native_rows: Value,
@@ -330,7 +441,7 @@ pub fn build(config: &Config, dir: &Path) -> Result<()> {
     let header = Header {
         format: 3,
         master: g.master_sha256.clone(),
-        mode: config.business.economy.clone(),
+        mode: config.business.pack_economy().to_owned(),
         lang: config.language.profile.clone(),
         projection: proj.identity.clone(),
         quest: g
@@ -344,36 +455,7 @@ pub fn build(config: &Config, dir: &Path) -> Result<()> {
     for (k, v) in tables {
         put(&tx, "table", k, v)?;
     }
-    for (name, key) in [
-        ("mstCommonRelease", "id"),
-        ("mstGift", "id"),
-        ("mstSvtLimit", "svtId"),
-        ("mstGachaPickup", "id"),
-        ("mstGachaExtraGift", "gachaId"),
-        ("mstQuest", "id"),
-        ("mstQuestPhase", "questId"),
-        ("mstQuestPhaseDetail", "questId"),
-        ("mstQuestRelease", "questId"),
-        ("mstEventQuest", "questId"),
-        ("mstQuestGroup", "questId"),
-        ("mstSvt", "id"),
-        ("mstSpot", "id"),
-        ("mstQuestAdd", "questId"),
-        ("mstQuestPhaseIndividuality", "questId"),
-        ("mstSkill", "id"),
-        ("mstSvtPassiveSkill", "svtId"),
-        ("mstSvtSkill", "svtId"),
-        ("mstSvtSkillAdd", "svtId"),
-        ("mstSvtLimitAdd", "svtId"),
-        ("mstSvtTreasureDevice", "svtId"),
-        ("mstSvtIndividuality", "svtId"),
-        ("mstSvtTreasureDeviceAdd", "svtId"),
-        ("mstSvtSkillRelease", "svtId"),
-        ("mstSvtTreasureDeviceRelease", "svtId"),
-        ("mstSvtAppendPassiveSkill", "svtId"),
-        ("npcFollower", "questId"),
-        ("npcSvtFollower", "id"),
-    ] {
+    for &(name, key) in GROUP_KEYS {
         let mut groups = BTreeMap::<i64, Vec<&Value>>::new();
         for r in g.master[name].as_array().into_iter().flatten() {
             if let Some(id) = r[key].as_i64() {
@@ -392,7 +474,7 @@ pub fn build(config: &Config, dir: &Path) -> Result<()> {
         .story_engine
         .as_ref()
         .and_then(story_engine::Engine::client_projection);
-    let boosted = config.business.economy == "offline_boosted";
+    let boosted = config.business.boosted();
     let frozen = master_view::freeze(&g.master, &proj, &g.missions, boosted, at, quests)?;
     // The untranslated view includes structural edits. Reapplying a dictionary
     // always starts here, never from a previously translated string.
@@ -496,15 +578,42 @@ impl Pack {
                 .collect(),
         })
     }
+    fn mount_menu(&mut self, bundled: bool) -> Result<()> {
+        if let Some(a) = &self.assets
+            && !a.gate.is_empty()
+        {
+            let wars = self.projected_table("mstWar")?;
+            let quests = self.projected_table("mstQuest")?;
+            self.readers = kaleidoscope::mount(&mut self.native_rows, &a.gate, &wars, &quests)?;
+        } else if bundled
+            && self.dlc.is_none()
+            && self.tables.iter().any(|t| t == "mstWar")
+            && self.tables.iter().any(|t| t == "mstMap")
+        {
+            let wars = self.projected_table("mstWar")?;
+            let art = self.assets.as_ref().is_some_and(|a| a.gate_art);
+            kaleidoscope::mount_archive(&mut self.native_rows, &wars, art)?;
+        } else if self.dlc.is_some() && self.assets.as_ref().is_some_and(|a| a.gate_art) {
+            kaleidoscope::mount(
+                &mut self.native_rows,
+                &Default::default(),
+                &Value::Null,
+                &Value::Null,
+            )?;
+        }
+        Ok(())
+    }
     pub(super) fn load(config: &Config, dir: &Path) -> Result<Gateway> {
-        let (conn, expansion) = expansion::open(config, dir)?;
+        let (conn, expansion, patches) = expansion::open(config, dir)?;
         let db = Arc::new(Mutex::new(conn));
         let mut h: Header = read(&db, "meta", &"header")?;
         if let Some(pin) = expansion {
             h.projection["story_expansion"] = json!(pin);
         }
         ensure!(
-            h.format == 3 && h.lang == config.language.profile && h.mode == config.business.economy,
+            h.format == 3
+                && h.lang == config.language.profile
+                && h.mode == config.business.pack_economy(),
             "runtime profile mismatch"
         );
         let bundled = db.lock().map_err(|_| anyhow::anyhow!("pack"))?.query_row(
@@ -527,9 +636,20 @@ impl Pack {
         if let Some(e) = &mut battle {
             e.storage(&Storage::Read(&db))?;
             check_pack_bindings(&db)?;
-            e.apply_admission(config.business.economy == "offline_boosted");
+            e.private_boosted = config.business.economy == "private_boosted";
+            e.apply_admission(config.business.boosted());
         }
         let story = None;
+        for entry in Gateway::published_slots(config)? {
+            let hot = Connection::open_with_flags(
+                &entry.hot,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            expansion::validate_dependency(
+                metadata(&hot, expansion::REQUIRED)?.as_deref(),
+                &h.projection["story_expansion"],
+            )?;
+        }
         let dlc = story_dlc::mount(config)?;
         let mut native_rows = match &dlc {
             Some(lib) => serde_json::to_value(lib.overlay()?)?,
@@ -541,15 +661,8 @@ impl Pack {
             native_rows["mstStage"] = json!([]);
         }
         let assets = crate::dlc_assets::Assets::load(config, dlc.as_deref())?;
-        for entry in Gateway::published_slots(config)? {
-            let hot = Connection::open_with_flags(
-                &entry.hot,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )?;
-            expansion::validate_dependency(
-                metadata(&hot, expansion::REQUIRED)?.as_deref(),
-                &h.projection["story_expansion"],
-            )?;
+        if let Some(a) = &assets {
+            a.check_routes(config, &patches)?;
         }
         let slots = Gateway::load_slots(config)?;
         let active_slot = if config.assets.micro
@@ -580,6 +693,7 @@ impl Pack {
             master_wire: None,
             streaming: false,
             pack: Some(Self {
+                patches: Arc::new(patches),
                 assets,
                 readers: 0,
                 dlc,
@@ -594,28 +708,7 @@ impl Pack {
             }),
         };
         let pack = gateway.pack.as_mut().context("pack")?;
-        if let Some(a) = &pack.assets
-            && !a.gate.is_empty()
-        {
-            let wars = pack.projected_table("mstWar")?;
-            let quests = pack.projected_table("mstQuest")?;
-            pack.readers = kaleidoscope::mount(&mut pack.native_rows, &a.gate, &wars, &quests)?;
-        } else if bundled
-            && pack.dlc.is_none()
-            && pack.tables.iter().any(|t| t == "mstWar")
-            && pack.tables.iter().any(|t| t == "mstMap")
-        {
-            let wars = pack.projected_table("mstWar")?;
-            let art = pack.assets.as_ref().is_some_and(|a| a.gate_art);
-            kaleidoscope::mount_archive(&mut pack.native_rows, &wars, art)?;
-        } else if pack.dlc.is_some() && pack.assets.as_ref().is_some_and(|a| a.gate_art) {
-            kaleidoscope::mount(
-                &mut pack.native_rows,
-                &Default::default(),
-                &Value::Null,
-                &Value::Null,
-            )?;
-        }
+        pack.mount_menu(bundled)?;
         Ok(gateway)
     }
 }
@@ -635,10 +728,24 @@ impl Gateway {
         if story_engine::ROUTES.contains(&path) || story_routes::ROUTES.contains(&path) {
             self.story_engine = read(&pack.db, "meta", &"story")?;
             if let Some(e) = &mut self.story_engine {
+                e.private_boosted = self.config.business.economy == "private_boosted";
                 e.storage(&Storage::Read(&pack.db))?;
             }
         }
         let mut extra = self.request_tables(pack, path, raw)?;
+        if self.config.business.economy == "private_boosted"
+            && (progression::ROUTES.contains(&path)
+                || append::ROUTES.contains(&path)
+                || costume::ROUTES.contains(&path))
+        {
+            for &name in progression::PRIVATE_RECIPES {
+                if pack.tables.iter().any(|k| k == name) {
+                    let mut table: Value = read(&pack.db, "table", &name)?;
+                    progression::private_recipe(name, &mut table)?;
+                    extra[name] = table;
+                }
+            }
+        }
         if let Some(data) = &pack.history {
             extra["_history"] = data.clone();
         }
@@ -1019,8 +1126,9 @@ impl Gateway {
                     .map_err(|_| anyhow::anyhow!("pack unavailable"))?;
             // Listing keys needs no payload precedence lookup. Probing an attached
             // WITHOUT ROWID table with large payloads once per base ID is very slow.
-            let mut stmt =
-                db.prepare_cached(skill_keys_sql(!p.identity["story_expansion"].is_null()))?;
+            let mut stmt = db.prepare_cached(skill_keys_sql(
+                p.patches.ids.is_empty() && !p.identity["story_expansion"].is_null(),
+            ))?;
             stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?
                 .map(|row| Ok(rmp_serde::from_slice::<i64>(&row?)?))
                 .collect::<Result<Vec<_>>>()?

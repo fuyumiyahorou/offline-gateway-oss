@@ -102,7 +102,10 @@ pub(super) fn prepare<'a>(
         let gear = if active {
             let mut full = [0_i64; 3];
             let mut change = change;
-            if ignore {
+            // A complete event formation owns its three slots. Replacing them
+            // with account presets can equip the same CE on several actors.
+            // Legacy single-slot saves still need the account fallback.
+            if ignore && ids.len() < 2 {
                 change = row["script"]
                     .get("equipTarget2SkillChange")
                     .map_or(Some(0), Value::as_i64)
@@ -311,6 +314,20 @@ impl Plan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independent_board_loadout_does_not_import_overlapping_presets() -> Result<()> {
+        let restriction = json!({"type":25,"id":1,"targetVals":[1]});
+        let master = json!({"mstRestriction":[restriction],"mstSvt":[{"id":5,"classId":1},{"id":6,"type":6}],"mstGrandGraph":[{"id":9}],"mstGrandGraphDetail":[{"grandGraphId":9,"baseClassId":1}]});
+        let t = json!({"userGame":[{"userId":3}],"userSvtGrand":[{"userId":3,"userSvtId":4,"svtId":5,"grandSvt":1,"grandGraphId":9,"equipTarget1":{"userSvtId":7}}],"userSvt":[{"userId":3,"id":4,"svtId":5},{"userId":3,"id":7,"svtId":6},{"userId":3,"id":8,"svtId":6},{"userId":3,"id":10,"svtId":11}]});
+        let script = json!({"isUseGrandBoard":1,"ignoreSyncEquipGrand":1});
+        let formation = json!({"definitions":[restriction]});
+        let mut deck = json!({"svts":[{"userSvtId":4,"initPos":1,"userSvtEquipIds":[8,0,0],"svtEquipIds":[0]},{"userSvtId":10,"initPos":2,"userSvtEquipIds":[7]}]});
+        let plan = prepare(&master, &t, &script, &formation, &mut deck)?;
+        assert_eq!(plan.0[&4].gear, Some(([8, 0, 0], 0)));
+        deck["svts"][0]["userSvtEquipIds"] = json!([7, 0, 0]);
+        assert!(prepare(&master, &t, &script, &formation, &mut deck).is_err());
+        Ok(())
+    }
     #[test]
     fn malformed_grand_cannot_be_treated_as_unqualified() {
         let t = json!({"userSvtGrand":[{"userSvtId":4}],"userGame":[{"userId":3}],"userSvt":[{"userId":3,"id":4,"svtId":5}]});

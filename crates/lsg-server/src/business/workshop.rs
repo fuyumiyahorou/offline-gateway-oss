@@ -577,6 +577,7 @@ fn deliverable(row: &Value, available: &BTreeSet<i64>) -> bool {
 // Keep unique unlocks, selectable gifts, playable cards and ordinary CEs intact.
 fn prism_supply(row: &Value) -> bool {
     if row["eventId"] != 0
+        || newyear_limited(row)
         || n(row, "limitNum") <= 0
         || row["baseShopId"] != row["id"]
         || !matches!(
@@ -614,6 +615,29 @@ fn prism_supply(row: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+fn newyear_limited(row: &Value) -> bool {
+    n(row, "flag") & 2048 != 0 && n(row, "openedAt") >= 1798729200
+}
+
+#[test]
+fn newyear_limited_prism_stock_and_expiry() -> Result<()> {
+    let row = json!({"id":11544,"baseShopId":11544,"eventId":0,
+        "shopType":2,"purchaseType":4,"payType":4,"targetIds":[9810230],
+        "limitNum":10,"setNum":1,"openedAt":1798729200,
+        "closedAt":1799985599,"flag":2048});
+    assert!(!prism_supply(&row));
+    assert_eq!(stock_limit(&row), 10);
+    let master = json!({"mstShop":[row.clone()]});
+    let counts = BTreeMap::new();
+    offer(&master, 11544, 1798729200, &counts)?;
+    assert!(offer(&master, 11544, 1799985599, &counts).is_err());
+    let mut ordinary = row;
+    ordinary["flag"] = json!(0);
+    assert!(prism_supply(&ordinary));
+    assert_eq!(stock_limit(&ordinary), 99_999);
+    Ok(())
 }
 
 fn stock_limit(row: &Value) -> i64 {
@@ -784,7 +808,10 @@ fn offer(master: &Value, id: i64, at: i64, counts: &BTreeMap<String, i64>) -> Re
             }
         }
         ensure!(selected.1 == id, "historical monthly template");
-    } else if !matches!(n(row, "shopType"), 2 | 3) || n(row, "limitNum") == 0 {
+    } else if newyear_limited(row)
+        || !matches!(n(row, "shopType"), 2 | 3)
+        || n(row, "limitNum") == 0
+    {
         ensure!(at < n(row, "closedAt"), "shop offer expired");
     }
     Ok(row.clone())

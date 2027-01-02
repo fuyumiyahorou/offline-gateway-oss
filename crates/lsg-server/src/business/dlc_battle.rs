@@ -263,7 +263,7 @@ impl Gateway {
                     index,
                     fields,
                     at,
-                    self.config.business.economy == "offline_boosted",
+                    self.config.business.boosted(),
                 )?
             };
             let seed = economy_rules::random_below(i32::MAX as u64)? as i64 + 1;

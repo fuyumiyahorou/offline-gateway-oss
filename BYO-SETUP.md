@@ -1,5 +1,8 @@
 # Run Local State Gateway
 
+For automatic module discovery, see the [unified layout guide (Chinese)](docs/UNIFIED-LAYOUT.zh-CN.md) and [minimal configuration](config.unified.example.toml). Existing full configurations remain supported.
+
+
 [Build the Android companion APK](#build-the-android-companion-apk) from a source checkout.
 
 Choose a disposable synthetic profile first. For private use, create a separate directory outside the checkout, copy `config.example.toml` to `config.toml` there, and follow the input checklist. All relative paths in the configuration resolve beside that file. Use UTF-8 without a byte order mark and avoid parent traversal.

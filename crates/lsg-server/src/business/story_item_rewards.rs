@@ -16,7 +16,55 @@ fn truth(v: &Value) -> bool {
     }
 }
 
-/// `free_thirty` is the frozen source Free first-clear rule, never a client option.
+/// The server derives the reward from the quest, never from a client amount.
+/// Only existing stone gifts on ordinary main and Free clears change.
+#[derive(Clone, Copy)]
+pub struct ClearRule {
+    free: bool,
+    fixed: Option<i64>,
+}
+impl From<bool> for ClearRule {
+    fn from(free: bool) -> Self {
+        Self { free, fixed: None }
+    }
+}
+impl ClearRule {
+    pub(super) fn for_quest(master: &Value, q: i64, private: bool, free: bool) -> Result<Self> {
+        let mut rule = Self::from(free);
+        if private
+            && quest_war::war(master, q)?.is_some_and(
+                |w| matches!(w,100..=108|201..=204|300..=311|400..=407|500|501|503|9128|9135),
+            )
+            && let Some(quest) = rows(master, "mstQuest")?.iter().find(|v| v["id"] == q)
+        {
+            rule.fixed = match n(quest, "type")? {
+                1 => Some(30),
+                2 => Some(60),
+                _ => None,
+            };
+        }
+        Ok(rule)
+    }
+    pub(super) fn scale(self, gift: &mut Value) -> Result<()> {
+        let amount = n(gift, "num")?;
+        let quantity = match (gift["type"].as_i64(), gift["objectId"].as_i64()) {
+            (Some(2), Some(2)) => match self.fixed {
+                Some(value) => {
+                    ensure!(amount > 0, "positive source stone amount");
+                    value
+                }
+                None => amount
+                    .checked_mul(if self.free { 30 } else { 10 })
+                    .context("stone gift overflow")?,
+            },
+            (Some(2), Some(4001)) => amount.checked_mul(5).context("ticket gift overflow")?,
+            _ => amount,
+        };
+        gift["num"] = json!(quantity);
+        Ok(())
+    }
+}
+
 /// Validate against a sparse proposal and publish only the two writable tables.
 /// Failure leaves the caller's entire proposal unchanged.
 pub(super) fn apply_to(
@@ -25,7 +73,7 @@ pub(super) fn apply_to(
     gifts: &[Value],
     at: i64,
     boosted: bool,
-    free_thirty: bool,
+    free_thirty: impl Into<ClearRule>,
 ) -> Result<(Value, Value)> {
     let mut input = json!({"userGame":tables["userGame"]});
     if let Some(items) = tables.get("userItem") {
@@ -48,7 +96,7 @@ pub fn apply(
     gifts: &[Value],
     at: i64,
     boosted: bool,
-    free_thirty: bool,
+    free_thirty: impl Into<ClearRule>,
 ) -> Result<(Value, Value, Value)> {
     apply_policy(
         master,
@@ -66,9 +114,15 @@ fn apply_policy(
     gifts: &[Value],
     at: i64,
     boosted: bool,
-    free_thirty: bool,
+    free_thirty: impl Into<ClearRule>,
     inventory_enabled: bool,
 ) -> Result<(Value, Value, Value)> {
+    let rule = free_thirty.into();
+    let free_thirty = rule.free;
+    ensure!(
+        rule.fixed.is_none() || boosted,
+        "private clear requires boosted economy"
+    );
     ensure!(at > 0 && gifts.len() <= 1000, "story reward timestamp/list");
     ensure!(
         !free_thirty || boosted,
@@ -129,6 +183,15 @@ fn apply_policy(
         }
         let mut matched = false;
         for raw in &pack::group(master, "mstGift", n(gift, "id")?)? {
+            if rule.fixed.is_some() && raw["type"] == 2 && raw["objectId"] == 2 {
+                let mut expected = raw.clone();
+                rule.scale(&mut expected)?;
+                if expected == *gift {
+                    matched = true;
+                    break;
+                }
+                continue;
+            }
             if raw == gift {
                 matched = true;
                 break;
@@ -468,6 +531,33 @@ fn history_inventory_requires_the_source_gift_and_item() -> Result<()> {
             )
             .is_err()
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn main_and_free_clear_stones_match_display_and_wallet() -> Result<()> {
+    for (kind, boosted, private, amount) in [
+        (1, false, false, 1),
+        (2, false, false, 1),
+        (1, true, false, 10),
+        (2, true, false, 30),
+        (1, true, true, 30),
+        (2, true, true, 60),
+    ] {
+        let raw = json!({"id":7,"type":2,"objectId":2,"num":1,"lv":1,"limitCount":0});
+        let master = json!({"mstQuest":[{"id":41,"spotId":8,"type":kind,"giftId":7}],"mstQuestPhase":[],"mstSpot":[{"id":8,"warId":100}],"mstGift":[raw],"mstItem":[{"id":2,"type":2}],"mstConstant":[{"name":"ITEM_ID_QP","value":1},{"name":"MAX_QP","value":99999},{"name":"MAX_STONE","value":99999}]});
+        let rule = ClearRule::for_quest(&master, 41, private, boosted && kind == 2)?;
+        let mut gift = raw;
+        if boosted {
+            rule.scale(&mut gift)?;
+        }
+        assert_eq!(gift["num"], amount);
+        let mut wallet = json!({"userGame":[{"userId":1,"qp":0,"stone":5,"freeStone":4,"chargeStone":1}],"userItem":[]});
+        let (_, infos) = apply_to(&master, &mut wallet, &[gift], 1, boosted, rule)?;
+        assert_eq!(infos[0]["num"], amount);
+        assert_eq!(wallet["userGame"][0]["stone"], 5 + amount);
+        assert_eq!(wallet["userGame"][0]["freeStone"], 4 + amount);
     }
     Ok(())
 }

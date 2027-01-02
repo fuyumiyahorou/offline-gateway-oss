@@ -57,7 +57,7 @@ cache = "state/cache"                     # Derived projection cache
 # story_assets = "dlc/example/native"
 # story_accounts = { local = "<sha256 of a random bearer token>" }
 enabled = true                            # Enable signed account routes
-economy = "canonical"                     # canonical or offline_boosted
+economy = "原版"                          # 原版 / 懒狗 / 超懒狗
 difficulty = "normal"                     # normal or hp1
 historical_events = false                 # Must match pack metadata
 runtime_pack = "input"                    # Contains runtime_master.sqlite

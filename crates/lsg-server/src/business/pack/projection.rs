@@ -225,11 +225,7 @@ impl Pack {
                 }
                 1 => {
                     if let Some((catalog, active, weekly)) = catalog {
-                        let mode = if g.config.business.economy == "offline_boosted" {
-                            economy_rules::Economy::OfflineBoosted
-                        } else {
-                            economy_rules::Economy::Canonical
-                        };
+                        let mode = economy_rules::Economy::parse(&g.config.business.economy)?;
                         catalog.project_master(&window, active, weekly, at, mode)?
                     } else {
                         window
@@ -250,28 +246,34 @@ impl Pack {
             }
         }
         let mut visible = BTreeSet::new();
-        let extra = self
-            .native_rows
-            .as_object()
-            .into_iter()
-            .flat_map(|o| o.keys().map(String::as_str));
-        for table in [
+        let mut overrides = vec![
             "mstWarAdd",
             "mstTreasureDeviceLv",
             "mstEvent",
             "mstLoginQuest",
-        ]
-        .into_iter()
-        .chain((!exchanges.is_empty()).then_some("mstItem"))
-        .chain((!exchanges.is_empty()).then_some("mstEventDetail"))
-        .chain(alternate_guide.then_some("mstEventRewardScene"))
-        .chain(extra)
-        {
+        ];
+        if g.config.business.economy == "private_boosted" {
+            overrides.extend_from_slice(progression::PRIVATE_RECIPES);
+        }
+        if !exchanges.is_empty() {
+            overrides.extend_from_slice(&["mstItem", "mstEventDetail"]);
+        }
+        if alternate_guide {
+            overrides.push("mstEventRewardScene");
+        }
+        for table in overrides.into_iter().chain(
+            self.native_rows
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.keys().map(String::as_str)),
+        ) {
             if !names.contains(table) {
                 continue;
             }
             let mut view = self.projected_table(table)?;
-            if table == "mstLoginQuest" {
+            if progression::PRIVATE_RECIPES.contains(&table) {
+                progression::private_recipe(table, &mut view)?;
+            } else if table == "mstLoginQuest" {
                 master_view::login_notices(&mut view, at)?;
             } else if table == "mstEvent" {
                 visible = exchange.events(&mut view, at)?;

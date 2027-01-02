@@ -1,5 +1,8 @@
 # BYO 中文上手指南（Windows 和 Android）
 
+新目录和经济档位见[统一目录快速上手](docs/UNIFIED-LAYOUT.zh-CN.md)。已有长配置可继续使用。
+
+
 手机端请直接看[构建 Android 手机伴侣 APK](#构建-android-手机伴侣-apk)。只有构建源码才需要安装开发工具。
 
 [English guide](BYO-SETUP.md) · 适用于已经编译好的 Windows 64 位版。**不用安装 Rust，也不用读源代码。**

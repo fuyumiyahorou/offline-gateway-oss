@@ -23,7 +23,7 @@ fn fighting(s: &Slot) -> bool {
 }
 impl Gateway {
     pub fn panel(&self, reveal: bool) -> Result<Value> {
-        let boosted = self.config.business.economy == "offline_boosted";
+        let boosted = self.config.business.boosted();
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         let mut slots = vec![];
         let kinds = self

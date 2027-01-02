@@ -5,26 +5,28 @@ use super::*;
 pub enum Economy {
     Canonical,
     OfflineBoosted,
+    PrivateBoosted,
 }
 impl Economy {
     pub fn parse(value: &str) -> Result<Self> {
         match value {
             "canonical" => Ok(Self::Canonical),
             "offline_boosted" => Ok(Self::OfflineBoosted),
+            "private_boosted" => Ok(Self::PrivateBoosted),
             _ => bail!("unknown economy mode"),
         }
     }
     pub fn pity_limit(self) -> i64 {
         match self {
             Self::Canonical => 330,
-            Self::OfflineBoosted => 110,
+            Self::OfflineBoosted | Self::PrivateBoosted => 110,
         }
     }
     pub fn pity_key(self, canonical_group: &str) -> Result<String> {
         ensure!(!canonical_group.is_empty(), "canonical pity group required");
         Ok(match self {
             Self::Canonical => format!("pickup_pity:{canonical_group}"),
-            Self::OfflineBoosted => "global_pickup_pity".into(),
+            Self::OfflineBoosted | Self::PrivateBoosted => "global_pickup_pity".into(),
         })
     }
 }
@@ -62,6 +64,13 @@ pub fn pickup_result(
 /// Boosting changes probabilities only; native enums are also EXP multipliers.
 pub fn training_success(master: &Value, mode: Economy, roll: u64) -> Result<i64> {
     ensure!(roll < 1000, "training roll outside distribution");
+    if mode == Economy::PrivateBoosted {
+        return Ok(match roll {
+            0..=499 => 2,
+            500..=899 => 3,
+            _ => 1,
+        });
+    }
     let constant = |name| -> Result<i64> {
         rows(master, "mstConstant")?
             .iter()
@@ -222,6 +231,7 @@ mod tests {
         for (mode, expected) in [
             (Economy::Canonical, [880, 100, 20]),
             (Economy::OfflineBoosted, [400, 500, 100]),
+            (Economy::PrivateBoosted, [100, 500, 400]),
         ] {
             let mut counts = [0; 3];
             for roll in 0..1000 {

@@ -267,7 +267,7 @@ impl Catalog {
                 }
             }
         }
-        if mode == Economy::OfflineBoosted {
+        if mode != Economy::Canonical {
             let groups: BTreeSet<_> = master["mstGachaPickupCollateralGroup"]
                 .as_array()
                 .into_iter()
@@ -507,6 +507,11 @@ impl Catalog {
             catalog.format == "a23p3-compact-summon-v1" && catalog.master_sha256 == master_sha256,
             "summon source identity differs"
         );
+        catalog.validate_pools()?;
+        Ok(catalog)
+    }
+    pub(super) fn validate_pools(&self) -> Result<()> {
+        let catalog = self;
         let mut pool_ids = BTreeSet::new();
         for pool in &catalog.pools {
             ensure!(
@@ -561,7 +566,7 @@ impl Catalog {
                 .all(|e| pool_ids.contains(&e.gacha_id)),
             "weekly pool absent"
         );
-        Ok(catalog)
+        Ok(())
     }
     pub fn shuffle(&self, scope: i64, cycle: i64) -> Result<Vec<i64>> {
         ensure!(scope > 0 && cycle >= 0, "deck identity or cycle");
@@ -681,6 +686,23 @@ fn choose<T>(
     bail!("summon distribution exhausted")
 }
 impl Pool {
+    // The second draw within a category uses the source card weights unchanged.
+    pub(super) fn category_weight(&self, category: &str, mode: Economy) -> Option<u64> {
+        let source = *self.category_weights.get(category)?;
+        if mode != Economy::PrivateBoosted {
+            return Some(source);
+        }
+        Some(match category {
+            "svt5" => 10000,
+            "svt4" => 30000,
+            "svt3" => 20000,
+            "ce5" => 12000,
+            "ce4" => 24000,
+            "ce3" => 4000,
+            _ => return None,
+        })
+    }
+
     pub fn batch(
         &self,
         count: usize,
@@ -714,7 +736,7 @@ impl Pool {
                     .collect();
                 let category = categories[choose(
                     &categories,
-                    |c| self.category_weights.get(**c).copied().unwrap_or(0),
+                    |c| self.category_weight(c, mode).unwrap_or(0),
                     rng,
                 )?];
                 let cards: Vec<_> = self
@@ -798,6 +820,61 @@ mod projection_tests {
         for i in [1, 2] {
             assert_eq!(view[name][i], master[name][i]);
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod unified_draw_tests {
+    use super::*;
+    #[test]
+    fn category_boundaries_featured_rates_and_shared_pity() -> Result<()> {
+        let mut cards = vec![];
+        for (i, (category, percent)) in CATEGORIES.iter().zip([80, 70, 10, 50, 50, 50]).enumerate()
+        {
+            for (j, weight) in [percent, 100 - percent].into_iter().enumerate() {
+                cards.push(Card {
+                    id: (2 * i + j + 1) as i64,
+                    weight,
+                    category: category.to_string(),
+                });
+            }
+        }
+        let mut pool = Pool {
+            gacha_id: 1,
+            variant_key: "first".into(),
+            pickup_target_svt_id: 1,
+            category_weights: CATEGORIES.iter().map(|k| (k.to_string(), 1)).collect(),
+            cards,
+        };
+        let mode = Economy::PrivateBoosted;
+        let mut offset = 0;
+        for (i, total) in [10000, 30000, 20000, 12000, 24000, 4000]
+            .into_iter()
+            .enumerate()
+        {
+            let mut featured = 0;
+            for unit in 0..100 {
+                let mut random =
+                    [offset + if unit % 2 == 0 { 0 } else { total - 1 }, unit].into_iter();
+                let (out, _) = pool.batch(1, mode, 0, &mut |_| Ok(random.next().unwrap()))?;
+                assert_eq!(out[0].category, CATEGORIES[i]);
+                if out[0].id % 2 == 1 {
+                    featured += total / 100;
+                }
+            }
+            if i < 3 {
+                assert_eq!(featured, [8000, 21000, 2000][i]);
+            }
+            offset += total;
+        }
+        assert_eq!(offset, 100000);
+        let (_, n) = pool.batch(1, mode, 108, &mut |limit| Ok(limit - 1))?;
+        assert_eq!(n, 109);
+        pool.gacha_id = 2;
+        pool.pickup_target_svt_id = 2;
+        let (out, n) = pool.batch(1, mode, n, &mut |_| panic!("pity cannot roll"))?;
+        assert_eq!((out[0].id, n), (2, 0));
         Ok(())
     }
 }
