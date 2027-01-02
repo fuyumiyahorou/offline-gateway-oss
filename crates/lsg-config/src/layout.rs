@@ -186,7 +186,23 @@ pub(super) fn load(path: &Path, text: &str) -> Result<Config> {
         }
         b.slots.sort_by(|a, b| a.name.cmp(&b.name));
     }
+    let mut gate = None;
+    let mut modules = Vec::new();
     for module in children(&data.join("dlc"))? {
+        let id = module
+            .file_name()
+            .and_then(|x| x.to_str())
+            .context("invalid module id")?;
+        if id == "kaleidoscope-gate" {
+            gate = Some(module);
+            continue;
+        }
+        ensure!(
+            id.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
+            "invalid module id"
+        );
+        modules.push(id.to_owned());
         // Only the component's media namespace may shadow global media keys.
         // Never redirect the gateway's admin, transport or master credentials.
         c.byo
@@ -213,6 +229,40 @@ pub(super) fn load(path: &Path, text: &str) -> Result<Config> {
             );
             b.story_assets = Some(native);
         }
+    }
+    if let Some(gate) = gate {
+        ensure!(
+            b.story_assets.is_none(),
+            "旧版 native 不能与独立万华镜同时挂载，请按扩展组合重新装配"
+        );
+        let root = if modules.is_empty() {
+            gate.join("standalone")
+                .join(&c.language.profile)
+                .join(b.pack_economy())
+        } else {
+            gate.join("combined")
+                .join(&c.language.profile)
+                .join(b.pack_economy())
+                .join(modules.join("+"))
+                .join("native")
+        };
+        let manifest = root.join("overlay.json");
+        ensure!(
+            manifest.is_file() && manifest.canonicalize()?.starts_with(gate.canonicalize()?),
+            "缺少万华镜组合制品，语言 {}，规则 {}，模块 {:?}。请安装对应组合或切换受支持的语言和规则。",
+            c.language.profile,
+            b.pack_economy(),
+            modules
+        );
+        b.story_assets = Some(root);
+        c.byo.split_gate = true;
+    } else if !modules.is_empty()
+        && b.story_assets.is_none()
+        && modules
+            .iter()
+            .any(|v| matches!(v.as_str(), "fsn" | "nameless-corridor"))
+    {
+        anyhow::bail!("外置剧情或回廊需要安装 kaleidoscope-gate 及匹配组合");
     }
     c.validate()?;
     Ok(c)

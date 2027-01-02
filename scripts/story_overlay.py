@@ -39,6 +39,37 @@ def native_audio_paths(index, decode):
     return names
 
 
+def compile_banner(codec, base, tiles, *, prepared=None):
+    banner = "Banner/DownloadBanner"
+    from layered_atlas import compile_routes
+
+    class Provider:
+        def names(self, route, data):
+            return [s["name"] for _, tree, _ in codec.pages(codec.open(route, data))
+                    for s in tree["mSprites"]]
+
+        def render(self, route, sprites):
+            return atlas(codec, base[route], tiles, prepared=prepared)
+
+    provider = Provider()
+    original = provider.names(banner, base[banner])
+    anchor = digest(base[banner])
+    entries, grants = [], []
+    for key, image in tiles.items():
+        pin = digest(image.tobytes()) if image is not None else digest(
+            b"".join(prepared[1]) + str(key).encode())
+        for stem in ("questboard_cap", "chaldea_category_"):
+            name = stem + str(key)
+            if name in original and stem == "chaldea_category_" and key in range(19002015, 19002027):
+                grants.append((banner, name, "source", "gate"))
+            entries.append((name, pin))
+    layers = [
+        dict(layer="base", id="source", routes={banner: [(n, anchor) for n in original]}),
+        dict(layer="dlc", id="gate", routes={banner: entries}),
+    ]
+    return compile_routes(layers, grants, provider)[banner][1]
+
+
 def atlas(codec, payload, tiles, *, prepared=None):
     env = codec.open("Banner/DownloadBanner", payload)
     pages = list(codec.pages(env))
@@ -298,7 +329,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
     base = codec.bundles()
     result = {} if gate_only else scripts(codec, base, additions)
     banner = "Banner/DownloadBanner"
-    result[banner] = atlas(codec, base[banner], tiles, prepared=prepared)
+    result[banner] = compile_banner(codec, base, tiles, prepared=prepared)
     if sounds or voice_banks:
         from story_sound import load_hca_key, pack, pack_voices
         if audio_codec not in ("hca", "adx") or (audio_codec == "adx" and hca_key_file):

@@ -20,7 +20,7 @@ class GateTests(unittest.TestCase):
     def test_gate_only_needs_no_script_inputs(self):
         codec = NS(index=lambda: b"index", bundles=lambda: {"Banner/DownloadBanner": b"base"})
         with tempfile.TemporaryDirectory() as tmp, patch(
-                "story_overlay.atlas", return_value=b"art"), patch(
+                "story_overlay.compile_banner", return_value=b"art"), patch(
                 "story_overlay.scripts", side_effect=AssertionError("unexpected AVG access")):
             dest = Path(tmp) / "menu"
             story_overlay.build(codec, dest, [], {}, gate_only=True)
@@ -95,7 +95,7 @@ class GateTests(unittest.TestCase):
             for reader, dlc in [(True, False), (True, True), (False, True)]:
                 dest = root / f"out-{reader}-{dlc}"
                 with patch("story_overlay.scripts", return_value={}), patch(
-                        "story_overlay.atlas", return_value=b"atlas") as atlas_call:
+                        "story_overlay.compile_banner", return_value=b"atlas") as atlas_call:
                     story_overlay.build(codec, dest, [pack] if dlc else [],
                                         {"test": Path(__file__).resolve().parents[1] / "assets/gate" / "17500000.png"} if dlc else {},
                                         gate_master=db if reader else None)

@@ -837,6 +837,16 @@ pub(super) fn group(source: &Value, table: &str, id: i64) -> Result<Vec<Value>> 
 fn release_core(db: &Shared) -> Result<Value> {
     let mut core: Value = read(db, "meta", &"core")?;
     if let Some(quests) = core["mstQuest"].as_array_mut() {
+        if let Some(row) = quests.iter_mut().find(|v| v["id"] == 5_000_300) {
+            let full: Vec<Value> = read(db, "mstQuest", &5_000_300i64)?;
+            ensure!(
+                full.len() == 1 && full[0]["id"] == row["id"],
+                "seasonal source mismatch"
+            );
+            for key in ["openedAt", "closedAt"] {
+                row[key] = full[0][key].clone();
+            }
+        }
         for row in quests.iter_mut().filter(|r| {
             matches!(r["id"].as_i64(), Some(94071191 | 94071192 | 94071194))
                 && r.get("name").is_none()

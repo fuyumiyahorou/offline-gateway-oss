@@ -620,7 +620,10 @@ impl Gateway {
     }
 
     fn execute(&mut self, path: &str, raw: &str) -> Result<Value> {
-        self.dispatch(path, raw, None)
+        let mut result = self.dispatch(path, raw, None)?;
+        // Also cover replayed responses that bypass the per-slot delta builder.
+        account::project_banners(&self.config, &mut result);
+        Ok(result)
     }
     // Only a confirmed local panel request can supply an exact retirement.
     fn execute_operation(
@@ -865,6 +868,7 @@ impl Gateway {
                 &self.slots[index],
                 at,
             )?;
+            account::project_banners(&self.config, &mut payload);
             let (payload, cache) = self.slots[index].cache.prepare_owned(path, payload);
             self.pending_delivery = Some((index, cache));
             return Ok(payload);
@@ -896,6 +900,7 @@ impl Gateway {
                 &slot.counters,
                 &tutorial_completion::stage(&slot.hot)?,
             )?;
+            account::project_banners(&self.config, &mut payload);
             let (payload, next_cache) = slot.cache.prepare(path, &payload);
             self.pending_delivery = Some((index, next_cache));
             return Ok(payload);
@@ -987,6 +992,7 @@ impl Gateway {
                 &self.slots[index],
                 at,
             )?;
+            account::project_banners(&self.config, &mut payload);
             let (payload, next_cache) = self.slots[index].cache.prepare_owned(path, payload);
             self.pending_delivery = Some((index, next_cache));
             return Ok(payload);
@@ -1108,6 +1114,7 @@ impl Gateway {
             )?;
             self.missions
                 .refresh_snapshot(&mut payload["cache"]["replaced"], slot, at)?;
+            account::project_banners(&self.config, &mut payload);
             let (_, next_cache) = slot.cache.prepare(path, &payload);
             self.pending_delivery = Some((index, next_cache));
             return Ok(payload);
@@ -2310,6 +2317,7 @@ impl Gateway {
                 at,
             )?;
         }
+        account::project_banners(&self.config, &mut payload);
         let (mut payload, next_cache) = slot.cache.prepare_owned(path, payload);
         if path == "/eventDeck/setup"
             && let Some(row) = event_party::history::editor_row(

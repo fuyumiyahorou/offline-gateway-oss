@@ -36,6 +36,50 @@ fn notice_category(path: &str) -> Option<&'static str> {
     }
 }
 
+// Only fixed categories and a numeric image ID may enter the receipt.
+fn banner_receipt(path: &str, referer: Option<&str>, status: u16) -> Option<Value> {
+    let (category, tail) = if let Some((_, tail)) = path.rsplit_once("/banners/terminal/") {
+        ("terminal", tail)
+    } else if let Some((_, tail)) = path.rsplit_once("/offline-info/banners/") {
+        ("notice", tail)
+    } else {
+        return None;
+    };
+    let id = tail
+        .strip_prefix("terminal_banner_")
+        .and_then(|s| s.strip_suffix(".png"))
+        .filter(|s| s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u32>().ok());
+    let page = match referer
+        .and_then(|s| s.parse::<axum::http::Uri>().ok())
+        .as_ref()
+        .map(|v| v.path())
+    {
+        Some("/" | "/webview/") => "terminal",
+        Some("/offline-info/benefits") => "benefits",
+        Some("/offline-info/disclaimer") => "disclaimer",
+        Some("/offline-info/changes") => "changes",
+        _ => "unknown",
+    };
+    Some(json!({"category":category,"image":id,"page":page,"status":status}))
+}
+#[test]
+fn banner_receipts_exclude_untrusted_text() {
+    let log = banner_receipt(
+        "/webview//banners/terminal/terminal_banner_42.png",
+        Some("/offline-info/changes?hidden=1"),
+        404,
+    )
+    .unwrap();
+    assert_eq!(
+        log,
+        json!({"category":"terminal","image":42,"page":"changes","status":404})
+    );
+    assert_eq!(
+        banner_receipt("/offline-info/banners/untrusted.png", Some("/unknown"), 200).unwrap(),
+        json!({"category":"notice","image":null,"page":"unknown","status":200})
+    );
+}
 #[derive(Default)]
 pub struct Metrics {
     sessions: Mutex<crate::panel_access::Sessions>,
@@ -98,8 +142,21 @@ impl Metrics {
         let post = req.method() == axum::http::Method::POST;
         let write = post && route != "/gamedata/top";
         let download = req.method() == axum::http::Method::GET;
+        let receipts = std::env::var_os("LSG_ROUTE_RECEIPTS").is_some();
+        let banner = if receipts {
+            banner_receipt(
+                req.uri().path(),
+                req.headers().get("referer").and_then(|v| v.to_str().ok()),
+                0,
+            )
+        } else {
+            None
+        };
         let res = next.run(req).await;
-        if std::env::var_os("LSG_ROUTE_RECEIPTS").is_some()
+        if let Some(mut row) = banner {
+            row["status"] = json!(res.status().as_u16());
+            eprintln!("{row}");
+        } else if receipts
             && (post
                 || route == "/webview/summonDetail"
                 || route == "/"

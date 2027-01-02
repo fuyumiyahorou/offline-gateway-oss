@@ -300,6 +300,36 @@ pub fn login_success(tables: &Value, mut bonuses: Value) -> Value {
     }
     bonuses
 }
+/// Normalize before fingerprinting, and again at the delivery boundary.
+/// A partial change to this fixed, local set always becomes one replacement.
+pub(super) fn project_banners(config: &Config, packet: &mut Value) {
+    let Some(cache) = packet.get_mut("cache").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let mut supplied = false;
+    for zone in ["replaced", "updated", "deleted"] {
+        if let Some(rows) = cache.get_mut(zone).and_then(Value::as_object_mut) {
+            supplied |= rows.remove("mstBanner").is_some();
+        }
+    }
+    if supplied {
+        packet["cache"]["replaced"]["mstBanner"] = banners(config);
+    }
+}
+#[test]
+fn terminal_snapshots_never_resend_stored_images() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("data/base")).unwrap();
+    let config = Config::load(&tmp.path().join("config.toml")).unwrap();
+    for zone in ["replaced", "updated", "deleted"] {
+        let mut packet = json!({"cache":{"replaced":{"userItem":[1]}}});
+        packet["cache"][zone]["mstBanner"] = json!([{"bannerId":82072}]);
+        project_banners(&config, &mut packet);
+        assert_eq!(packet["cache"]["replaced"]["mstBanner"], banners(&config));
+        assert_eq!(packet["cache"]["replaced"]["userItem"], json!([1]));
+        assert!(!packet.to_string().contains("82072"));
+    }
+}
 pub fn banners(_config: &Config) -> Value {
     json!((0..3).map(|i|json!({"id":i+1,"bannerId":920220121+i,"bannerPriority":i+1,"terminalBannerPriority":i+1,"condId":0,"condNum":0,"condType":0,"deviceType":0,"dialogImage":"","dialogText":"","linkBody":format!("/offline-info/{}",["disclaimer","changes","benefits"][i]),"linkType":1,"noticeAt":1,"finishedAt":2147483647,"createdAt":1,"updatedAt":1,"script":{}})).collect::<Vec<_>>())
 }

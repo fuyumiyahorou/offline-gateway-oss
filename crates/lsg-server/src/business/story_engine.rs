@@ -1,6 +1,26 @@
 //! Native narrative proposals over the account WAL snapshot and pinned source models.
 use super::*;
 pub const ROUTES: &[&str] = &["/battle/setupScenario", "/battle/scenario"];
+fn check_story_window(quest: &Value, at: i64) -> Result<()> {
+    ensure!(
+        n(quest, "openedAt")? <= at && at < n(quest, "closedAt")?,
+        "story outside source window"
+    );
+    Ok(())
+}
+#[test]
+fn seasonal_window_is_half_open() {
+    let quest = json!({"openedAt":1798729200,"closedAt":1799985599});
+    for (at, ok) in [
+        (1798729199, false),
+        (1798729200, true),
+        (1799985598, true),
+        (1799985599, false),
+        (1799985600, false),
+    ] {
+        assert_eq!(check_story_window(&quest, at).is_ok(), ok);
+    }
+}
 const MI: &[i64] = &[8348, 8354, 9088, 9098, 9135, 9136, 9145, 9189];
 fn n(v: &Value, k: &str) -> Result<i64> {
     v[k].as_i64().with_context(|| format!("story integer {k}"))
@@ -337,6 +357,13 @@ impl Engine {
                 .any(|r| r["questId"] == q && r["type"] == 27),
             "shared raid rounds are removed"
         );
+        if q == 5_000_300 && replay.is_none() {
+            let current = rows(master, "mstQuest")?
+                .iter()
+                .find(|x| x["id"] == q)
+                .context("seasonal source")?;
+            check_story_window(current, at)?;
+        }
         let domain = Self::domain(master, q)?;
         let row = self.catalog.get(domain, q, p)?;
         let model = &row["model"];

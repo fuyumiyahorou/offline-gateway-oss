@@ -105,3 +105,9 @@ companion_port = 36472
 ### 原生阅读补充包
 
 完整图集可另外提供纯剧情阅读。制作方在 AssetStorage.txt 同级目录下建立 reader/<原生 overlay.json 的 SHA-256>/，放入 reader.json 和重新合成的三个资源文件。清单以 native 绑定原始清单摘要，gate 保存阅读目录，gate_labels 提供 24 个标签，bundles 只允许横幅、脚本 01 和脚本列表，必须逐个提供新摘要。原 DLC 文件无需改动。无扩展时可使用同级 gate-art 下的独立阅读包。更换底座或图集后应重新生成，并用 --check-layout 核对 readers 数量。
+
+## 独立入口及共享图集
+
+启用新版目录时，将入口放在 data/dlc/kaleidoscope-gate，各故事扩展与它平级。只使用入口时读取 standalone/<语言>/<经济档>/overlay.json。组合包读取 combined/<语言>/<经济档>/<按目录名排序后以 + 相连的模块>/native/overlay.json。两个路径都相对于入口目录。每个组合只提供一份最终 native。保留各模块的 dlc.json、故事目录与可选 keys。不要再把 reader 或入口挂到 base，也不要让旧 native 同时生效。缺少对应组合时，启动检查会提示语言、经济档和模块。更改装载组合前先准备相应制品，再执行 lsg-server config.toml --check-layout。
+
+制作方可用 scripts/layered_atlas.py 的 compile_routes 装配两条共享路由。每层提供 layer、唯一 id 与 routes。每个路由下声明有序的 [Sprite 名, SHA-256] 对。按 base、patches、mods、dlc 合并，同层依照输入顺序。替换授权单独列出 [路由, 名称, 原所有者, 新所有者]，重复、未授权、未使用授权均拒绝。提供器负责 render 和 names，缓存按计划摘要和产物摘要双重绑定。编译器重读最终名称，拒绝缺失、多余或重复项。示例见 scripts/test_layered_atlas.py。索引和媒体清单须以最终文件重新计算。不要从网页 Mod 直接替换已挂载的共享图集。

@@ -517,6 +517,8 @@ pub struct Byo {
     #[serde(skip)]
     pub layout: Option<PathBuf>,
     #[serde(skip)]
+    pub split_gate: bool,
+    #[serde(skip)]
     pub dlc_media_keys: std::collections::BTreeMap<PathBuf, Option<PathBuf>>,
     pub script_origin: Option<String>,
     pub historical_windows: Option<PathBuf>,

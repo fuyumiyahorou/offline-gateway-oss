@@ -105,21 +105,28 @@ impl Assets {
         let mut identity = hash(&raw);
         let parent = c.assets.index.parent().context("index directory")?;
         let reader = parent.join("reader").join(&identity);
-        let reader_root = if !auto && c.byo.layout.is_some() && reader.try_exists()? {
-            let dir = reader.canonicalize()?;
-            let manifest = dir.join("reader.json").canonicalize()?;
+        if c.byo.split_gate {
             ensure!(
-                dir.starts_with(parent.canonicalize()?) && manifest.starts_with(&dir),
-                "external reader"
+                overlay.gate_art && !overlay.gate.is_empty(),
+                "独立万华镜组合缺少阅读目录或入口图集"
             );
-            let bytes = fs::read(manifest)?;
-            let extra: ReaderOverlay = serde_json::from_slice(&bytes)?;
-            extra.apply(&mut overlay, &identity)?;
-            identity = hash(&bytes);
-            Some(dir)
-        } else {
-            None
-        };
+        }
+        let reader_root =
+            if !c.byo.split_gate && !auto && c.byo.layout.is_some() && reader.try_exists()? {
+                let dir = reader.canonicalize()?;
+                let manifest = dir.join("reader.json").canonicalize()?;
+                ensure!(
+                    dir.starts_with(parent.canonicalize()?) && manifest.starts_with(&dir),
+                    "external reader"
+                );
+                let bytes = fs::read(manifest)?;
+                let extra: ReaderOverlay = serde_json::from_slice(&bytes)?;
+                extra.apply(&mut overlay, &identity)?;
+                identity = hash(&bytes);
+                Some(dir)
+            } else {
+                None
+            };
         let art_only = packs.is_empty() && overlay.gate.is_empty();
         if auto {
             ensure!(
@@ -313,9 +320,13 @@ impl Assets {
             .strip_suffix("AssetStorage.txt")
             .context("asset prefix")?;
         for route in patches.files.keys() {
-            if patches.mod_routes.contains(route) {
+            if !c.byo.split_gate && patches.mod_routes.contains(route) {
                 continue;
             }
+            ensure!(
+                route != &c.assets.index_route,
+                "uncomposed asset index override"
+            );
             let file = route
                 .strip_prefix(prefix)
                 .or_else(|| route.strip_prefix(ANDROID_PREFIX));
@@ -569,4 +580,46 @@ mod reader_tests {
         assert!(reader()?.apply(&mut base, "pin").is_err());
         Ok(())
     }
+}
+
+#[test]
+fn split_gate_requires_one_explicit_language_and_package_set() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cfg = tmp.path().join("config.toml");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(data.join("base"))?;
+    let gate = data.join("dlc/kaleidoscope-gate");
+    let standalone = gate.join("standalone/zh_CN/offline_boosted");
+    fs::create_dir_all(&standalone)?;
+    fs::write(standalone.join("overlay.json"), "{}")?;
+    let only = Config::load(&cfg)?;
+    assert!(only.byo.split_gate);
+    assert_eq!(only.business.story_assets.as_ref(), Some(&standalone));
+    for id in ["module-b", "module-a"] {
+        let folder = data.join("dlc").join(id).join("chapter");
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join("dlc.json"), "{}")?;
+    }
+    assert!(
+        Config::load(&cfg)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("module-a")
+    );
+    let combined = gate.join("combined/zh_CN/offline_boosted/module-a+module-b/native");
+    fs::create_dir_all(&combined)?;
+    fs::write(combined.join("overlay.json"), "{}")?;
+    let full = Config::load(&cfg)?;
+    assert_eq!(full.business.story_mounts.len(), 2);
+    assert_eq!(full.business.story_assets, Some(combined));
+    fs::write(&cfg, "language = \"ja_JP\"")?;
+    assert!(
+        Config::load(&cfg)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("ja_JP")
+    );
+    Ok(())
 }
