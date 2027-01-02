@@ -109,7 +109,7 @@ pub fn inspect(config: &Config, full: bool) -> Result<Value> {
     }
     let layer = &menu.patches;
     Ok(
-        json!({"menu":entries,"readers":menu.readers,"economy":config.business.display_economy(),"profile":h.mode,"language":h.lang,"slots":slots.len(),"patches":layer.ids,"asset_routes":layer.files.len(),"patch_pin":layer.pin,"story":ids,"native":native.map(|n|n.pin.clone()),"expansion":expansion,"pools":extra}),
+        json!({"menu":entries,"readers":menu.readers,"economy":config.business.display_economy(),"profile":h.mode,"language":h.lang,"slots":slots.len(),"patches":layer.ids,"mods":layer.mods,"economy_override":layer.economy,"asset_routes":layer.files.len(),"patch_pin":layer.pin,"story":ids,"native":native.map(|n|n.pin.clone()),"expansion":expansion,"pools":extra}),
     )
 }
 
@@ -283,6 +283,7 @@ pub struct Header {
     panel: BTreeMap<i64, (i64, i64)>,
 }
 pub(super) mod expansion;
+pub(crate) mod mods;
 pub(crate) mod patches;
 const GROUP_KEYS: &[(&str, &str)] = &[
     ("mstCommonRelease", "id"),
@@ -604,7 +605,15 @@ impl Pack {
         Ok(())
     }
     pub(super) fn load(config: &Config, dir: &Path) -> Result<Gateway> {
-        let (conn, expansion, patches) = expansion::open(config, dir)?;
+        Self::candidate(config, dir, None, None)
+    }
+    fn candidate(
+        config: &Config,
+        dir: &Path,
+        plan: Option<&mods::Plan>,
+        mounted: Option<Arc<story_dlc::Library>>,
+    ) -> Result<Gateway> {
+        let (conn, expansion, patches) = expansion::open_order(config, dir, plan)?;
         let db = Arc::new(Mutex::new(conn));
         let mut h: Header = read(&db, "meta", &"header")?;
         if let Some(pin) = expansion {
@@ -650,7 +659,11 @@ impl Pack {
                 &h.projection["story_expansion"],
             )?;
         }
-        let dlc = story_dlc::mount(config)?;
+        let dlc = if plan.is_some() {
+            mounted
+        } else {
+            story_dlc::mount(config)?
+        };
         let mut native_rows = match &dlc {
             Some(lib) => serde_json::to_value(lib.overlay()?)?,
             None => Value::Null,
@@ -664,7 +677,11 @@ impl Pack {
         if let Some(a) = &assets {
             a.check_routes(config, &patches)?;
         }
-        let slots = Gateway::load_slots(config)?;
+        let slots = if plan.is_some() {
+            Vec::new()
+        } else {
+            Gateway::load_slots(config)?
+        };
         let active_slot = if config.assets.micro
             && !slots.is_empty()
             && metadata(&slots[0].hot, "a25:primary")?.is_some()
@@ -875,8 +892,12 @@ fn load_free_prerequisites(db: &Shared, map: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn skill_keys_sql(expanded: bool) -> &'static str {
-    if expanded {
+fn skill_keys_sql(expanded: bool, layered: bool) -> &'static str {
+    if layered && expanded {
+        "SELECT id FROM main.records WHERE kind='mstSkill' UNION SELECT id FROM addon.records WHERE kind='mstSkill' UNION SELECT id FROM temp.updates WHERE kind='mstSkill'"
+    } else if layered {
+        "SELECT id FROM main.records WHERE kind='mstSkill' UNION SELECT id FROM temp.updates WHERE kind='mstSkill'"
+    } else if expanded {
         "SELECT id FROM main.records WHERE kind='mstSkill' UNION SELECT id FROM addon.records WHERE kind='mstSkill'"
     } else {
         "SELECT id FROM records WHERE kind='mstSkill'"
@@ -890,19 +911,22 @@ fn skill_keys_cover_overrides_additions_and_unmounted_accounts() -> Result<()> {
         "CREATE TABLE records(kind TEXT,id BLOB,payload BLOB,PRIMARY KEY(kind,id));
         INSERT INTO records VALUES ('mstSkill',x'01',x'00'),('other',x'02',x'00');",
     )?;
-    let keys = |expanded| -> Result<Vec<Vec<u8>>> {
-        let mut st = db.prepare(skill_keys_sql(expanded))?;
+    let keys = |expanded, layered| -> Result<Vec<Vec<u8>>> {
+        let mut st = db.prepare(skill_keys_sql(expanded, layered))?;
         let mut ids = st
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
         ids.sort();
         Ok(ids)
     };
-    assert_eq!(keys(false)?, vec![vec![1u8]]);
+    assert_eq!(keys(false, false)?, vec![vec![1u8]]);
     db.execute_batch("ATTACH DATABASE ':memory:' AS addon;
         CREATE TABLE addon.records(kind TEXT,id BLOB,payload BLOB,PRIMARY KEY(kind,id)) WITHOUT ROWID;
         INSERT INTO addon.records VALUES ('mstSkill',x'01',x'10'),('mstSkill',x'03',x'01'),('other',x'04',x'00');")?;
-    assert_eq!(keys(true)?, vec![vec![1u8], vec![3u8]]);
+    assert_eq!(keys(true, false)?, vec![vec![1u8], vec![3u8]]);
+    db.execute_batch("CREATE TEMP TABLE updates AS SELECT * FROM main.records; INSERT INTO updates VALUES ('mstSkill',x'05',x'00');")?;
+    assert_eq!(keys(false, true)?, vec![vec![1u8], vec![5u8]]);
+    assert_eq!(keys(true, true)?, vec![vec![1u8], vec![3u8], vec![5u8]]);
     Ok(())
 }
 
@@ -1127,7 +1151,8 @@ impl Gateway {
             // Listing keys needs no payload precedence lookup. Probing an attached
             // WITHOUT ROWID table with large payloads once per base ID is very slow.
             let mut stmt = db.prepare_cached(skill_keys_sql(
-                p.patches.ids.is_empty() && !p.identity["story_expansion"].is_null(),
+                !p.identity["story_expansion"].is_null(),
+                !p.patches.pin.is_empty(),
             ))?;
             stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?
                 .map(|row| Ok(rmp_serde::from_slice::<i64>(&row?)?))

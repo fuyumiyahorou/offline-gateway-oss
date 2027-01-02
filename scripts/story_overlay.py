@@ -162,6 +162,26 @@ def add_final_scripts(ir, additions):
             additions[sid + "11"] = additions[ids[prize] + "10"]
 
 
+def media_key_file(story, fallback=None):
+    """Resolve only a pack's audio key. Never inherit another pack's key."""
+    module = Path(story).parent
+    bases = [module]
+    if module.parent.name == "dlc":
+        bases.append(module.parent.parent)
+    for base in bases:
+        folder = base / "keys"
+        if not folder.exists():
+            continue
+        require(folder.is_dir() and folder.resolve().is_relative_to(base.resolve()),
+                "invalid key directory")
+        path = folder / "hca-key.json"
+        if path.exists():
+            require(path.is_file() and path.resolve().is_relative_to(folder.resolve()),
+                    "invalid media key path")
+            return path
+    return fallback
+
+
 def build(codec, output, packs, banners, *, experimental_audio=False,
           hca_key_file=None, audio_codec="hca", acb_volume=1.0, bgm_gain_db=0.0,
           voice_template_count=None, gate_master=None, gate_font=None, gate_labels=None,
@@ -182,6 +202,7 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
         prepared = None
     additions, pins = {}, {}
     images, routes, sounds, voice_banks = {}, {}, {}, {}
+    media = {}
     for root in packs:
         manifest = json.loads((root/"dlc.json").read_bytes())
         if not manifest["enabled"]:
@@ -213,6 +234,8 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                     item = (cue, sheet, local("assets/" + event["file"]),
                             input_level(event.get("input_gain", 1.0), bgm_gain_db if bgm else 0.0),
                             event.get("loop_start"), event.get("loop_end"))
+                    source_key = media_key_file(root, hca_key_file) if audio_codec == "hca" else None
+                    require(media.setdefault(path, source_key) == source_key, "mixed media keys in a bank")
                     require(sounds.setdefault(path, item) == item, "duplicate sound slot")
                 if op == "voice":
                     cue, bank = event["cue"], event["bank"]
@@ -224,6 +247,8 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
                     path = f"Audio/{sheet}.cpk.bytes"
                     entry = (cue, local("assets/" + event["file"]),
                              input_level(event.get("input_gain", 1.0)))
+                    source_key = media_key_file(root, hca_key_file) if audio_codec == "hca" else None
+                    require(media.setdefault(path, source_key) == source_key, "mixed media keys in a bank")
                     bank_rows = voice_banks.setdefault(path, {})
                     require(bank_rows.setdefault(cue, entry) == entry,
                             "conflicting voice cue")
@@ -278,13 +303,14 @@ def build(codec, output, packs, banners, *, experimental_audio=False,
         from story_sound import load_hca_key, pack, pack_voices
         if audio_codec not in ("hca", "adx") or (audio_codec == "adx" and hca_key_file):
             raise ValueError("unsupported audio codec or key combination")
-        hca_key = load_hca_key(hca_key_file) if audio_codec == "hca" else None
         for path, args in sounds.items():
+            hca_key = load_hca_key(media[path]) if audio_codec == "hca" else None
             routes[path] = codec.name_hash(path)
             result[path] = pack(codec, *args[:3], hca_key=hca_key,
                                 audio_codec=audio_codec, acb_volume=acb_volume,
                                 input_gain=args[3], loop_start=args[4], loop_end=args[5])
         for path, cues in voice_banks.items():
+            hca_key = load_hca_key(media[path])
             require(audio_codec == "hca" and hca_key is not None,
                     "multi-cue voices require encrypted HCA")
             sheet = path.removeprefix("Audio/").removesuffix(".cpk.bytes")

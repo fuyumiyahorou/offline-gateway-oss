@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Local State Gateway</title>
@@ -10,19 +10,39 @@ h1{margin:0 0 1rem}section{background:white;padding:1.3rem;border:1px solid #d3d
 input,button{font:inherit;padding:.5rem .7rem;border:1px solid #789;border-radius:.4rem;margin:.2rem}
 button{color:white;background:#075b50;cursor:pointer}button:disabled{background:#667987;cursor:default}
 output{display:block;margin:.7rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+body{max-width:62rem;background:#eef3f5;font-family:system-ui,"Microsoft YaHei",sans-serif}
+h1{font-size:1.45rem}h2{margin:0}h3{margin:.25rem 0;font-size:1.08rem}#manager{margin-top:1rem}
+header,footer,.mod,.tools,.summary{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap}
+.mod{border-top:1px solid #d7e2e5;padding:1rem 0}.mod label{font-weight:650;font-size:1.08rem;cursor:pointer}.mod input{accent-color:#08776a;width:1.1rem;height:1.1rem;vertical-align:middle}
+.tools{gap:0}.outline{background:white;color:#075b50;border-color:#bad1d1}.outline:disabled{background:#f8fafb;color:#96a9ac}
+.hint,.meta,#result{font-size:.9rem;color:#536976;margin:.4rem 0}.summary{padding:.7rem 1rem;background:#e4f4f1;border-radius:.4rem;margin:1.3rem 0 .5rem;color:#09564e;font-weight:600}
+.info{flex:1;min-width:14rem;overflow-wrap:anywhere}.rank{font-variant-numeric:tabular-nums;font-weight:700;color:#638187}
+#conflicts{max-height:21rem;overflow:auto;overflow-wrap:anywhere;border-radius:.45rem;background:#f0f6f6;padding:.8rem 1rem}
+#conflicts.warn{border-left:.35rem solid #ce7714;background:#fff3df;color:#763d08}
+#conflicts p{margin:.4rem 0}#conflicts code{font-size:.95rem}#feedback{flex:1}
+footer{margin-top:1rem}button:focus-visible,input:focus-visible{outline:3px solid #32b8b0}
+@media(max-width:600px){body{margin:1rem auto;padding:0 .5rem}section{padding:.8rem}.tools{margin-left:auto}}
 </style>
 <main>
 <small>LOCAL STATE GATEWAY</small><h1>Companion</h1>
 <section>
-<form id="access"><label>Admin key <input id="token" required type="password" autocomplete="off"></label>
-<button>Sign in</button></form>
+<form id="access"><label>管理密钥 <input id="token" required type="password" autocomplete="off"></label>
+<button>登录</button></form>
 <div id="controls" hidden>
 <p id="economy">经济规则 · 原版 / 懒狗 / 超懒狗</p>
-<button data-action="status">Refresh status</button><button data-action="reload">Reload glossary</button>
-<button data-action="logout">Sign out</button>
+<button id="openMods">Mod 管理器</button><button data-action="status">刷新状态</button><button data-action="reload">刷新词典</button>
+<button data-action="logout">退出登录</button>
 </div>
-<output id="result" role="status">Enter the local admin key to view this instance.</output>
+<output id="result" role="status">输入本机管理密钥后登录。</output>
 <pre id="details"></pre>
+</section>
+<section id="manager" hidden>
+<header><div><small>LOCAL  /  MODS</small><h2>Mod 管理器</h2></div><button id="scan" class="outline">重新扫描</button></header>
+<p class="hint">从上到下依次加载。多个 Mod 修改同一字段时，靠下的设置生效。</p>
+<div class="summary" id="summary"></div>
+<div id="list"></div>
+<div id="conflicts" aria-live="polite"></div>
+<footer><output id="feedback" role="status"></output><button id="apply">保存并刷新主表</button></footer>
 </section>
 </main>
 <script>
@@ -38,11 +58,13 @@ async function send(action){
     const data=await res.json()
     if(action==="login")session=data.session
     if(action==="logout")session=""
-    byId("result").textContent=session?"Session active":"Signed out"
+    byId("result").textContent=session?"已登录":"已退出"
+    if(action==="status"){byId("manager").hidden=true;byId("details").hidden=false}
     if(action==="status")byId("economy").textContent="当前经济规则 · "+({canonical:"原版",offline_boosted:"懒狗",private_boosted:"超懒狗"}[data.mode]??data.mode)
     byId("details").textContent=action==="status"?JSON.stringify(data,null,2):""
     if(action==="login"||action==="reload")await send("status")
   }catch(e){byId("result").textContent=e.message;session="";byId("details").textContent=""}
+  if(!session){catalog=null;byId("list").replaceChildren();byId("conflicts").replaceChildren();byId("manager").hidden=true}
   byId("access").hidden=!!session
   byId("controls").hidden=!session
 }
@@ -50,5 +72,61 @@ byId("access").onsubmit=e=>{e.preventDefault();send("login")}
 for(const button of document.querySelectorAll("[data-action]")){
   button.onclick=()=>{if(button.dataset.action!=="reload"||confirm("Apply the local glossary now?"))send(button.dataset.action)}
 }
+let catalog, busy=false
+const feedback=t=>byId("feedback").textContent=t
+function node(tag,txt,cls=""){
+ const n=document.createElement(tag);n.className=cls;n.textContent=txt;return n
+}
+function drawMods(){
+ const {mods,conflicts}=catalog, enabled=mods.filter(m=>m.enabled).length
+ byId("summary").replaceChildren(node("strong",enabled+" / "+mods.length+" 已启用"),node("span",conflicts.length+" 处冲突"))
+ const list=byId("list");list.replaceChildren()
+ if(!mods.length)list.append(node("p","将带有 mod.json 的文件夹放入 data/mods，然后重新扫描。"))
+ mods.forEach((m,i)=>{
+  const row=node("div","","mod"), info=node("div","","info"),label=node("label","")
+  const box=document.createElement("input");box.type="checkbox";box.checked=m.enabled;box.dataset.mod=m.id
+  box.onchange=()=>{m.enabled=box.checked;queryMods("mods_preview")}
+  label.append(box,document.createTextNode(" "+m.name))
+  info.append(label,node("div",m.version+"  ·  "+m.author+"  ·  "+m.tables+" 张表 / "+m.rows+" 条修改 / "+m.files+" 个文件 / "+m.economy+" 项经济参数","meta"),node("div",m.description))
+  const tools=node("div","","tools")
+  for(const d of [-1,1]){
+   const b=node("button",d<0?"↑ 上移":"↓ 下移","outline");b.disabled=!mods[i+d]
+   b.setAttribute("aria-label",m.name+(d<0?"上移":"下移"))
+   b.onclick=()=>{[mods[i],mods[i+d]]=[mods[i+d],mods[i]];queryMods("mods_preview")}
+   tools.append(b)
+  }
+  row.append(node("span",String(i+1).padStart(2,"0"),"rank"),info,tools);list.append(row)
+ })
+ const alerts=byId("conflicts");alerts.className=conflicts.length?"warn":""
+ alerts.replaceChildren(node("h3",conflicts.length?"字段冲突 · 后加载者生效":"未检测到冲突"))
+ const names=new Map(mods.map(m=>[m.id,m.name+" ("+m.id+")"]))
+ for(const c of conflicts){
+  const line=node("p","")
+  line.append(node("code",c.table+"  "+c.key+"  ·  "+c.field),node("div",c.writers.map(id=>names.get(id)).join(" → ")),node("strong","最终生效："+names.get(c.winner)))
+  alerts.append(line)
+ }
+}
+async function queryMods(action){
+ if(busy||!session)return
+ const current=session;byId("details").hidden=true
+ busy=true;byId("manager").hidden=false;byId("manager").inert=true
+ const save=action==="mods_save"
+ feedback(save?"正在校验并重建主表，请稍候…":"正在检查加载顺序…")
+ try{
+  const payload={action,confirm:save}
+  if(action!=="mods"){
+   payload.order=catalog.mods.map(({id,enabled})=>({id,enabled}))
+   payload.revision=catalog.revision
+  }
+  const res=await fetch("/api",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+current},body:JSON.stringify(payload)})
+  if(!res.ok)throw Error(res.status===401?"请重新登录":"无法应用，原设置保持不变。请检查 Mod 文件并重新扫描。")
+  const data=await res.json();if(current!==session)return
+  catalog=data;drawMods()
+  feedback(save?"已保存并刷新。请重启游戏客户端读取新主表。":action==="mods"?"已读取本地配置":"预览中，保存后生效。")
+ }catch(e){feedback(e.message);byId("apply").disabled=true}
+ finally{busy=false;byId("manager").inert=false}
+}
+byId("openMods").onclick=byId("scan").onclick=()=>{byId("apply").disabled=false;queryMods("mods")}
+byId("apply").onclick=()=>queryMods("mods_save")
 </script>
 </html>

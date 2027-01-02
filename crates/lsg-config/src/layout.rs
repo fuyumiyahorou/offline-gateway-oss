@@ -187,8 +187,16 @@ pub(super) fn load(path: &Path, text: &str) -> Result<Config> {
         b.slots.sort_by(|a, b| a.name.cmp(&b.name));
     }
     for module in children(&data.join("dlc"))? {
+        // Only the component's media namespace may shadow global media keys.
+        // Never redirect the gateway's admin, transport or master credentials.
+        c.byo
+            .dlc_media_keys
+            .insert(module.clone(), media_key(&data, &module)?);
         let mut found = false;
         for folder in children(&module)? {
+            if folder.file_name().is_some_and(|n| n == "keys") {
+                continue;
+            }
             if folder.join("dlc.json").is_file() {
                 b.story_mounts.push(folder);
                 found = true;
@@ -208,4 +216,27 @@ pub(super) fn load(path: &Path, text: &str) -> Result<Config> {
     }
     c.validate()?;
     Ok(c)
+}
+
+fn media_key(data: &Path, module: &Path) -> Result<Option<PathBuf>> {
+    for root in [module, data] {
+        let dir = root.join("keys");
+        if !dir.try_exists()? {
+            continue;
+        }
+        let real = dir.canonicalize()?;
+        ensure!(
+            real.is_dir() && real.starts_with(root.canonicalize()?),
+            "invalid key directory"
+        );
+        let key = dir.join("hca-key.json");
+        if key.try_exists()? {
+            ensure!(
+                key.is_file() && key.canonicalize()?.starts_with(&real),
+                "invalid media key path"
+            );
+            return Ok(Some(key));
+        }
+    }
+    Ok(None)
 }

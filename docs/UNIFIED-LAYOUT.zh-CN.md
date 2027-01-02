@@ -12,6 +12,8 @@
 ├── data/
 │   ├── base/       一份只读底座
 │   ├── patches/    每个补丁一个子目录
+│   ├── mods/       每个 Mod 一个子目录
+│   ├── mods_order.json  网页面板保存的开关和顺序
 │   ├── dlc/        每个扩展一个子目录
 │   └── keys/       个人密钥和证书
 ├── saves/          玩家自己的持久数据
@@ -57,6 +59,27 @@ companion_port = 36472
 - data/keys 可放 master.hex、material.hex、admin.key 和 private-tls.json 及其引用的证书、私钥。按协议提供所需的密钥，自动发现不会创建缺失的密钥。移动端仍需使用配套微型数据与 TLS 配置，目录检查不能替代安装验收。
 - `data/dlc/fsn` 内放 `fsn-complete-trilogy/dlc.json` 及配套剧情、`native/overlay.json` 及素材、`expansion/fsn-complete-trilogy/manifest.json` 及其增量与媒体。共享图集列出的其他剧情包必须一起提供。一次只加载一套合并原生图集。额外目录不应放在扫描区。制作时用独立批准的 SHA256.json 摘要，运行 `python scripts/stage_verified.py 来源目录 摘要 --output 新目录`，仅输出清单内文件。不要从待检查目录自行取得批准摘要。
 - 所有模块均在启动时加载。停止程序后移出整个补丁目录即可撤回投影。投影回退不会撤销已经写入玩家存档的交易。
+
+### 怎样安装和撤回 Mod
+
+网关依次读取只读底座 `base`、官方热更 `patches`、玩家修改 `mods` 和万华镜之门扩展 `dlc`。第五个目录 `keys` 单独提供凭据。使用外部 `data_base` 时，其他目录仍放在本机的 `data` 下，无需再复制底座。
+
+1. 退出游戏。把可信的 Mod 文件夹放到 `data/mods`，检查路径形如 `data/mods/example/mod.json`，文件夹名必须与清单 id 相同。第一次发现的 Mod 默认关闭。
+2. 登录网关控制面板，打开「Mod 管理器」。勾选需要的项目，用上移和下移调整顺序。两项改了同一行同一字段时，列表靠下的生效。不同字段各自保留。扩展自己的字段和资源在最后加载。
+3. 检查冲突提示后保存，重新启动游戏读取主表。撤回时取消勾选、保存并重启游戏。纯覆写只存在于内存视图，关闭后恢复下层值。已经结算的奖励和消费会保留。移除含新增行的 Mod 前先备份存档并检查依赖。
+4. 保存失败时，检查目录名、文件路径、主键和数据版本。若手动改坏清单导致启动失败，停服后将该目录移到扫描区外。更换热更包或 DLC 后重启网关。
+
+扩展可在 `data/dlc/<id>/keys/hca-key.json` 放自己的音频制作密钥，缺少该文件时回退到 `data/keys/hca-key.json`。已打包媒体无需重新编码。独立目录不能替换网关的管理、传输或主表凭据。请勿分享密钥。
+
+### 制作字段补丁
+
+[两个示意清单](examples/mods/)使用虚构表名。请按自己的底座填写真实主键和字段。清单为 UTF-8 JSON，必填 `id`、`name`、`version`、`author`、`description`，下列三项可省略。
+
+- `table_patches` 为数组，单项如 `{"table":"mstDemo","key":{"id":7},"set":{"cost":3}}`。复合主键必须完整且统一，例如 `{"skillId":8,"lv":2}`。每次只能命中一行。数组字段整体替换。新增行需填 `"insert":true`，使用未占用的 1950000000 至 1959999999 整数 id 并补全字段。主表改动无法自动生成新的战斗模型或卡池逻辑。
+- `asset_overrides` 如 `{"/AssetStorages/Android/example.bin":"art/example.bin"}`。文件相对当前 Mod，提供客户端能读取的成品字节及配套索引。普通图片不会自动转换成游戏资源包。
+- `economy_override` 如 `{"large_success_rate":400}`。大成功和极大成功分别用 `large_success_rate`、`super_success_rate`，单位为千分之一。省略的值沿用当前预设或前一个 Mod，两者总和不能超过 1000。
+
+面板向 `/api` 发送已认证的 POST。用 `mods` 获取清单，用 `mods_preview` 预览，用 `mods_save` 保存。后两者携带最新 `revision` 与完整 `order` 数组，每项含 `id`、布尔值 `enabled`。保存另需 `confirm: true`。其他窗口保存后应重新读取清单。
 
 ### 补丁协议
 

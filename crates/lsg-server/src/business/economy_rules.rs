@@ -64,33 +64,37 @@ pub fn pickup_result(
 /// Boosting changes probabilities only; native enums are also EXP multipliers.
 pub fn training_success(master: &Value, mode: Economy, roll: u64) -> Result<i64> {
     ensure!(roll < 1000, "training roll outside distribution");
-    if mode == Economy::PrivateBoosted {
-        return Ok(match roll {
-            0..=499 => 2,
-            500..=899 => 3,
-            _ => 1,
-        });
-    }
-    let constant = |name| -> Result<i64> {
-        rows(master, "mstConstant")?
-            .iter()
-            .find(|r| r["name"] == name)
-            .and_then(|r| r["value"].as_i64())
-            .context("training probability constant")
-    };
-    let multiplier = if mode == Economy::OfflineBoosted {
-        5
+    let (large, super_rate) = if mode == Economy::PrivateBoosted {
+        (500, 400)
     } else {
-        1
+        let constant = |name| -> Result<i64> {
+            rows(master, "mstConstant")?
+                .iter()
+                .find(|r| r["name"] == name)
+                .and_then(|r| r["value"].as_i64())
+                .context("training probability constant")
+        };
+        let multiplier = if mode == Economy::OfflineBoosted {
+            5
+        } else {
+            1
+        };
+        let large = constant("LARGE_SUCCESS_RATE")?
+            .checked_mul(multiplier)
+            .context("probability overflow")?;
+        let super_rate = constant("SUPER_SUCCESS_RATE")?
+            .checked_mul(multiplier)
+            .context("probability overflow")?;
+        (large, super_rate)
     };
-    let large = constant("LARGE_SUCCESS_RATE")?
-        .checked_mul(multiplier)
-        .context("probability overflow")?;
-    let super_rate = constant("SUPER_SUCCESS_RATE")?
-        .checked_mul(multiplier)
-        .context("probability overflow")?;
+    let large = master["_mod_training"]["large_success_rate"]
+        .as_i64()
+        .unwrap_or(large);
+    let super_rate = master["_mod_training"]["super_success_rate"]
+        .as_i64()
+        .unwrap_or(super_rate);
     ensure!(
-        large >= 0 && super_rate >= 0 && large + super_rate <= 1000,
+        (0..=1000).contains(&large) && (0..=1000 - large).contains(&super_rate),
         "invalid training probabilities"
     );
     Ok(if roll < large as u64 {

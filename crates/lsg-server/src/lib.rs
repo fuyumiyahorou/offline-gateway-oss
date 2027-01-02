@@ -252,23 +252,16 @@ pub fn router_shared(
             }
             other => other,
         };
-        if let Some(g) = &gateway
-            && let Some(assets) = g
-                .lock()
-                .map_err(|_| anyhow::anyhow!("gateway lock"))?
-                .story_assets()
-        {
-            router = assets.layer(router, config)?;
-        }
-        if let Some(g) = &gateway
-            && let Some(layer) = g
-                .lock()
-                .map_err(|_| anyhow::anyhow!("gateway lock"))?
-                .patch_layer()
-            && !layer.files.is_empty()
-        {
+        if let Some(g) = gateway.clone() {
             router = router.layer(middleware::from_fn(move |req: Request, next: Next| {
-                let bytes = layer.files.get(req.uri().path()).cloned();
+                let bytes = if req.uri().path().starts_with("/AssetStorages/") {
+                    g.lock()
+                        .ok()
+                        .and_then(|gateway| gateway.patch_layer())
+                        .and_then(|layer| layer.files.get(req.uri().path()).cloned())
+                } else {
+                    None
+                };
                 async move {
                     if let Some(bytes) = bytes {
                         let len = bytes.len();
@@ -291,6 +284,14 @@ pub fn router_shared(
                     next.run(req).await
                 }
             }));
+        }
+        if let Some(g) = &gateway
+            && let Some(assets) = g
+                .lock()
+                .map_err(|_| anyhow::anyhow!("gateway lock"))?
+                .story_assets()
+        {
+            router = assets.layer(router, config)?;
         }
         router = router.merge(match gateway {
             Some(g) => business::shared_router(g)?,

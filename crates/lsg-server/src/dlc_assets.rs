@@ -313,6 +313,9 @@ impl Assets {
             .strip_suffix("AssetStorage.txt")
             .context("asset prefix")?;
         for route in patches.files.keys() {
+            if patches.mod_routes.contains(route) {
+                continue;
+            }
             let file = route
                 .strip_prefix(prefix)
                 .or_else(|| route.strip_prefix(ANDROID_PREFIX));

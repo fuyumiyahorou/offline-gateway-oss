@@ -220,7 +220,7 @@ async fn handle(
             return Ok(Json(json!({"ok":true})));
         }
     }
-    if action != "status" && v["confirm"] != true {
+    if !matches!(action.as_str(), "status" | "mods" | "mods_preview") && v["confirm"] != true {
         return Err(StatusCode::BAD_REQUEST);
     }
     let permit = if matches!(action.as_str(), "status" | "cancel" | "progress") {
@@ -287,6 +287,17 @@ impl Panel {
         };
         let id = || v["id"].as_u64().context("slot").map(|i| i as usize);
         match action {
+            "mods" | "mods_preview" | "mods_save" => {
+                let report = crate::business::pack::mods::manage(
+                    self.gateway.as_ref().context("disabled")?,
+                    action,
+                    v,
+                )?;
+                if action == "mods_save" {
+                    *self.metrics.snapshot.lock().unwrap() = None;
+                }
+                return Ok(report);
+            }
             "bookmark" => return lock()?.panel_bookmark(id()?),
             "status" | "reveal" => {
                 let m = &self.metrics;
@@ -621,6 +632,12 @@ mod tests {
         });
         for (token, op, code) in [
             ("", "status", 401),
+            ("", "mods", 401),
+            ("", "mods_preview", 401),
+            ("", "mods_save", 401),
+            (&key, "mods_save", 400),
+            (&key, "mods", 422),
+            (&key, "mods_preview", 422),
             (&key, "stop", 400),
             (&key, "status", 200),
         ] {

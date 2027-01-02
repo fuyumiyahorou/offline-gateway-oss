@@ -2493,7 +2493,7 @@ impl Gateway {
             identity["story_dlc"] = json!(lib.pin()?);
         }
         if let Some(layer) = self.patch_layer()
-            && !layer.ids.is_empty()
+            && !layer.pin.is_empty()
         {
             identity["patches"] = json!(layer.pin);
             data_version += 1 + u64::from_str_radix(&layer.pin[..6], 16)?;

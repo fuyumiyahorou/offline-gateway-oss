@@ -516,6 +516,8 @@ impl std::fmt::Debug for Codec {
 pub struct Byo {
     #[serde(skip)]
     pub layout: Option<PathBuf>,
+    #[serde(skip)]
+    pub dlc_media_keys: std::collections::BTreeMap<PathBuf, Option<PathBuf>>,
     pub script_origin: Option<String>,
     pub historical_windows: Option<PathBuf>,
     pub labels: Option<PathBuf>,

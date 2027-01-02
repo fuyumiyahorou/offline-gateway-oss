@@ -114,6 +114,13 @@ pub(super) fn open(
     config: &Config,
     dir: &Path,
 ) -> Result<(Connection, Option<Value>, patches::Layer)> {
+    open_order(config, dir, None)
+}
+pub(super) fn open_order(
+    config: &Config,
+    dir: &Path,
+    requested: Option<&mods::Plan>,
+) -> Result<(Connection, Option<Value>, patches::Layer)> {
     let base = dir.join("runtime_master.sqlite");
     let conn = Connection::open_with_flags(&base, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY")?;
@@ -167,6 +174,30 @@ pub(super) fn open(
             "ATTACH DATABASE ? AS addon",
             [delta.to_str().context("expansion filename")?],
         )?;
+        mounted = Some(m.clone());
+        pin = Some(
+            json!({"delta":m.delta,"key":[story.file_name().and_then(|n| n.to_str()).context("story name")?,m.servant,m.pool,m.pickup,m.collateral,m.extra]}),
+        );
+    }
+    let mut layer = if let Some(root) = patch_root
+        && root.try_exists()?
+    {
+        patches::apply(&conn, &root, &base, pin.as_ref())?
+    } else {
+        patches::Layer::default()
+    };
+    if let Some(root) = &config.byo.layout {
+        if let Some(plan) = requested {
+            plan.apply(&conn, &mut layer, config)?
+        } else {
+            mods::Plan::scan(root)?.apply(&conn, &mut layer, config)?
+        }
+    }
+    if let Some(manifest) = mounted {
+        if !layer.pin.is_empty() {
+            mods::finish_dlc(&conn)?;
+            conn.execute_batch("DROP VIEW temp.original; DROP VIEW temp.original_view;")?;
+        }
         // Keep indexed point reads on both sides. Canonical tables are replaced as a unit.
         conn.execute_batch(
             "
@@ -180,20 +211,7 @@ pub(super) fn open(
             WHERE NOT EXISTS (SELECT 1 FROM addon.canonical a WHERE a.name=b.name);
         ",
         )?;
-        mounted = Some(m.clone());
-        pin = Some(
-            json!({"delta":m.delta,"key":[story.file_name().and_then(|n| n.to_str()).context("story name")?,m.servant,m.pool,m.pickup,m.collateral,m.extra]}),
-        );
-    }
-    let layer = if let Some(root) = patch_root
-        && root.try_exists()?
-    {
-        patches::apply(&conn, &root, &base, pin.as_ref())?
-    } else {
-        patches::Layer::default()
-    };
-    if let Some(manifest) = mounted {
-        if layer.ids.is_empty() {
+        if layer.pin.is_empty() {
             conn.execute_batch("CREATE TEMP VIEW records AS SELECT * FROM original;CREATE TEMP VIEW canonical AS SELECT * FROM original_view;")?;
         }
         validate(&conn, &manifest)?;

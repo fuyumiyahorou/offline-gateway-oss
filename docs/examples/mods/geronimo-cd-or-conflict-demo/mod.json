@@ -1,0 +1,30 @@
+{
+  "id": "geronimo-cd-or-conflict-demo",
+  "name": "示例 B · 冷却与冲突",
+  "version": "1.0",
+  "author": "Example",
+  "description": "演示虚构表，使用前请按本机数据修改。",
+  "table_patches": [
+    {
+      "table": "mstExampleLevel",
+      "key": {
+        "skillId": 8,
+        "lv": 1
+      },
+      "set": {
+        "cooldown": 5
+      }
+    },
+    {
+      "table": "mstExampleDetail",
+      "key": {
+        "id": 7
+      },
+      "set": {
+        "hint": "第二份说明"
+      }
+    }
+  ],
+  "asset_overrides": {},
+  "economy_override": {}
+}

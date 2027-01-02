@@ -1,0 +1,30 @@
+{
+  "id": "medea-np-standardize",
+  "name": "示例 A · 单体技能",
+  "version": "1.0",
+  "author": "Example",
+  "description": "演示虚构表，使用前请按本机数据修改。",
+  "table_patches": [
+    {
+      "table": "mstExampleLevel",
+      "key": {
+        "skillId": 7,
+        "lv": 1
+      },
+      "set": {
+        "power": 1200
+      }
+    },
+    {
+      "table": "mstExampleDetail",
+      "key": {
+        "id": 7
+      },
+      "set": {
+        "hint": "单体技能调整"
+      }
+    }
+  ],
+  "asset_overrides": {},
+  "economy_override": {}
+}

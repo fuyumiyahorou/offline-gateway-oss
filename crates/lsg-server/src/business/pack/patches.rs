@@ -25,11 +25,14 @@ struct Asset {
 }
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
+    pub(crate) mod_routes: std::collections::BTreeSet<String>,
+    pub(crate) mods: Vec<String>,
+    pub(crate) economy: BTreeMap<String, i64>,
     pub(crate) files: BTreeMap<String, Bytes>,
     pub(crate) pin: String,
     pub(crate) ids: Vec<String>,
 }
-fn record(conn: &Connection, kind: &str, id: &str) -> Result<Option<Value>> {
+pub(super) fn record(conn: &Connection, kind: &str, id: &str) -> Result<Option<Value>> {
     let data: Option<Vec<u8>> = conn
         .query_row(
             "SELECT payload FROM records WHERE kind=? AND id=?",
@@ -39,7 +42,12 @@ fn record(conn: &Connection, kind: &str, id: &str) -> Result<Option<Value>> {
         .optional()?;
     data.map(|v| Ok(rmp_serde::from_slice(&v)?)).transpose()
 }
-fn put_record(conn: &Connection, kind: &str, key: impl Serialize, value: &Value) -> Result<()> {
+pub(super) fn put_record(
+    conn: &Connection,
+    kind: &str,
+    key: impl Serialize,
+    value: &Value,
+) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO temp.updates VALUES(?,?,?)",
         (
@@ -132,6 +140,17 @@ fn update(conn: &Connection, name: &str, changes: &[Value]) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn initialize(conn: &Connection) -> Result<()> {
+    {
+        conn.execute_batch("CREATE TEMP VIEW original AS SELECT * FROM main.records; CREATE TEMP VIEW original_view AS SELECT * FROM main.canonical;")?;
+    }
+    conn.execute_batch("
+ CREATE TEMP TABLE updates(kind TEXT,id BLOB,payload BLOB,PRIMARY KEY(kind,id));
+ CREATE TEMP TABLE views(name TEXT PRIMARY KEY,part INTEGER,data BLOB) WITHOUT ROWID;
+ CREATE TEMP VIEW records AS SELECT * FROM updates UNION ALL SELECT b.kind,b.id,b.payload FROM original b WHERE NOT EXISTS(SELECT 1 FROM updates a WHERE a.kind=b.kind AND a.id=b.id);
+ CREATE TEMP VIEW canonical AS SELECT * FROM views UNION ALL SELECT b.name,b.part,b.data FROM original_view b WHERE NOT EXISTS(SELECT 1 FROM views a WHERE a.name=b.name);")?;
+    Ok(())
+}
 pub(super) fn apply(
     conn: &Connection,
     root: &Path,
@@ -176,14 +195,7 @@ pub(super) fn apply(
     }
     layers.sort_by(|a, b| a.0.order.cmp(&b.0.order).then(a.0.id.cmp(&b.0.id)));
     let base_pin = super::expansion::hash(base)?;
-    if addon.is_none() {
-        conn.execute_batch("CREATE TEMP VIEW original AS SELECT * FROM main.records; CREATE TEMP VIEW original_view AS SELECT * FROM main.canonical;")?;
-    }
-    conn.execute_batch("
- CREATE TEMP TABLE updates(kind TEXT,id BLOB,payload BLOB,PRIMARY KEY(kind,id)) WITHOUT ROWID;
- CREATE TEMP TABLE views(name TEXT PRIMARY KEY,part INTEGER,data BLOB) WITHOUT ROWID;
- CREATE TEMP VIEW records AS SELECT * FROM updates UNION ALL SELECT b.kind,b.id,b.payload FROM original b WHERE NOT EXISTS(SELECT 1 FROM updates a WHERE a.kind=b.kind AND a.id=b.id);
- CREATE TEMP VIEW canonical AS SELECT * FROM views UNION ALL SELECT b.name,b.part,b.data FROM original_view b WHERE NOT EXISTS(SELECT 1 FROM views a WHERE a.name=b.name);")?;
+    initialize(conn)?;
     let mut result = Layer::default();
     let mut pin = Sha256::new();
     for (m, dir, hash) in layers {
