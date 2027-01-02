@@ -12,6 +12,52 @@ pub(super) fn phone_master(root: &Path) -> Result<Value> {
     )?;
     read(&Arc::new(Mutex::new(db)), "meta", &"core")
 }
+// A read-only SQLite connection can still create WAL sidecars. Validate a
+// disposable copy, and refuse non-quiescent saves instead of ignoring a WAL.
+fn preview_dependency(path: &Path) -> Result<Option<String>> {
+    let idle = || -> Result<()> {
+        for suffix in ["-wal", "-journal"] {
+            let mut side = path.as_os_str().to_owned();
+            side.push(suffix);
+            ensure!(
+                !Path::new(&side).try_exists()?,
+                "stop the gateway and checkpoint the save before inspection"
+            );
+        }
+        Ok(())
+    };
+    idle()?;
+    let temp = tempfile::tempdir()?;
+    let shadow = temp.path().join("preview.sqlite");
+    let mut input = std::fs::File::open(path)?;
+    let snapshot = input.metadata()?;
+    std::io::copy(&mut input, &mut std::fs::File::create(&shadow)?)?;
+    idle()?;
+    let after = path.metadata()?;
+    ensure!(
+        snapshot.len() == after.len() && snapshot.modified()? == after.modified()?,
+        "save changed during inspection"
+    );
+    let hot = Connection::open_with_flags(shadow, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    metadata(&hot, expansion::REQUIRED)
+}
+
+#[test]
+fn preview_never_opens_the_original_with_sqlite() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let file = tmp.path().join("slot.sqlite");
+    Connection::open(&file)?.execute_batch(
+        "PRAGMA journal_mode=WAL; CREATE TABLE metadata(k TEXT PRIMARY KEY,v TEXT);",
+    )?;
+    let original = std::fs::read(&file)?;
+    assert!(preview_dependency(&file)?.is_none());
+    assert_eq!(std::fs::read_dir(tmp.path())?.count(), 1);
+    assert_eq!(original, std::fs::read(&file)?);
+    std::fs::write(tmp.path().join("slot.sqlite-wal"), b"pending")?;
+    assert!(preview_dependency(&file).is_err());
+    Ok(())
+}
+
 /// Read only pack metadata. Never open a slot, bind a port or create state.
 pub fn check_byo(config: &Config) -> Result<()> {
     inspect(config, false).map(|_| ())
@@ -42,12 +88,7 @@ pub fn inspect(config: &Config, full: bool) -> Result<Value> {
     let expansion = mounted.unwrap_or(Value::Null);
     let slots = Gateway::published_slots(config)?;
     for entry in &slots {
-        let hot =
-            Connection::open_with_flags(&entry.hot, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        expansion::validate_dependency(
-            metadata(&hot, expansion::REQUIRED)?.as_deref(),
-            &expansion,
-        )?;
+        expansion::validate_dependency(preview_dependency(&entry.hot)?.as_deref(), &expansion)?;
     }
     let library = story_dlc::inspect(config)?;
     let native = crate::dlc_assets::Assets::load(config, library.as_deref())?;
