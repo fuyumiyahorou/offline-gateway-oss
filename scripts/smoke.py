@@ -76,7 +76,9 @@ def main(executable, example):
         env["LSG_CODEC_MATERIAL_HEX"] = "00"
         run(config, "--check", success=False)
         env.pop("LSG_CODEC_MATERIAL_HEX")
-        config.write_text(text.replace('economy = "canonical"', 'economy = "offline_boosted"'), encoding="utf-8")
+        mismatch = text.replace('economy = "原版"', 'economy = "懒狗"')
+        assert mismatch != text, "synthetic profile did not switch economy"
+        config.write_text(mismatch, encoding="utf-8")
         run(config, "--check", success=False)
         config.write_text(text, encoding="utf-8")
         (profile / "input/windows.json").write_text("[[1,1,10],[1,1,20]]")
