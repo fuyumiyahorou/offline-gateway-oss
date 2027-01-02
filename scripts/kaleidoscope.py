@@ -37,7 +37,8 @@ def sections(wars, spots, quests, names):
 def join(parts):
     """Keep each AVG's control flow local, continuing at its exit(s)."""
     # Chapter title sequences can disable skip for the rest of a joined AVG.
-    parts = [p.replace(b"[skip false]", b"") for p in parts]
+    # A reader must never enter the account setup form, even when skipping.
+    parts = [p.replace(b"[skip false]", b"").replace(b"[input name]", b"") for p in parts]
     if len(parts) == 1:
         return parts[0]
     output = []

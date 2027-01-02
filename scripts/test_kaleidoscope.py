@@ -12,6 +12,11 @@ import story_overlay
 
 
 class GateTests(unittest.TestCase):
+    def test_reader_skips_profile_setup_but_keeps_story_choices(self):
+        part = b"[input name]\n[input selectBranch]\n[end]"
+        self.assertEqual(join([part]), b"\n[input selectBranch]\n[end]")
+        self.assertNotIn(b"[input name]", join([part, part]))
+
     def test_gate_only_needs_no_script_inputs(self):
         codec = NS(index=lambda: b"index", bundles=lambda: {"Banner/DownloadBanner": b"base"})
         with tempfile.TemporaryDirectory() as tmp, patch(
