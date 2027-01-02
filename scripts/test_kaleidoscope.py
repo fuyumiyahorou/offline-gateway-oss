@@ -1,6 +1,6 @@
 import unittest
 from kaleidoscope import sections, join, race_teams, race_variant
-from gate_art import IDS, LABELS, originals, part_tiles
+from gate_art import IDS, LABELS, originals, validate_labels
 from story_overlay import atlas
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
@@ -59,9 +59,10 @@ class GateTests(unittest.TestCase):
         self.assertEqual(len(art), 30)
         self.assertEqual(set(art), set(IDS))
         self.assertEqual(len({im.tobytes() for im in art.values()}), 30)
-        parts = part_tiles(None, LABELS)
-        self.assertEqual(set(parts), set(range(17500006, 17500012)))
-        self.assertFalse(art.keys() & parts.keys())
+        validate_labels(LABELS)
+        with self.assertRaises(ValueError):
+            validate_labels(LABELS[:-1])
+        self.assertFalse(art.keys() & set(range(17500006, 17500012)))
 
     def test_default_reader_with_and_without_mounted_pack(self):
         import msgpack
@@ -100,7 +101,7 @@ class GateTests(unittest.TestCase):
                                         gate_master=db if reader else None)
                 art = atlas_call.call_args.args[-1]
                 self.assertTrue(set(IDS) <= art.keys())
-                self.assertEqual(len(art), 30 + 6*reader + dlc)
+                self.assertEqual(len(art), 30 + dlc)
                 overlay = json.loads((dest / "overlay.json").read_bytes())
                 self.assertTrue(overlay["gate_art"])
                 self.assertEqual("gate" in overlay, reader)

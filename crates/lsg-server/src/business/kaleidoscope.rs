@@ -114,36 +114,25 @@ pub(super) fn mount(
     for (i, (&source, sections)) in chapters.iter().enumerate() {
         let w = wars.get(&source).context("unknown story chapter")?;
         let parent = w["parentWarId"].as_i64().context("missing parent")?;
-        let (category, title, root) = match parent {
-            REPLAY => {
-                let (offset, name) = match source - 1_000_000 {
-                    100..=199 => (6, "Part I"),
-                    200..=299 => (7, "Part 1.5"),
-                    300..=399 => (8, "Part II"),
-                    400..=499 => (9, "Ordeal Call"),
-                    500..=599 => (11, "After Story"),
-                    8000..=9999 => (10, "Main Interlude"),
-                    _ => bail!("unknown main part"),
-                };
-                (offset, name.to_owned(), ROOT + 3)
+        // Change only the display parent. Keep the chapter and section IDs stable.
+        let display_parent = match parent {
+            REPLAY => ROOT + 3,
+            19002015..=19002026 => {
+                let category = 12 + parent - 19002015;
+                if categories.insert(category) {
+                    menu(
+                        out,
+                        ROOT + category,
+                        ROOT + 4,
+                        &(parent - HISTORY).to_string(),
+                        ROOT + category,
+                        100 - category,
+                    );
+                }
+                ROOT + category
             }
-            19002015..=19002026 => (
-                12 + parent - 19002015,
-                format!("{}", parent - HISTORY),
-                ROOT + 4,
-            ),
             _ => bail!("invalid story source"),
         };
-        if categories.insert(category) {
-            menu(
-                out,
-                ROOT + category,
-                root,
-                &title,
-                ROOT + category,
-                100 - category,
-            );
-        }
         ensure!(i < 9900 && !sections.is_empty(), "invalid chapter count");
         let war = ROOT + 100 + i as i64;
         let original = wars
@@ -157,7 +146,7 @@ pub(super) fn mount(
         menu(
             out,
             war,
-            ROOT + category,
+            display_parent,
             name,
             w["bannerId"].as_i64().context("chapter banner")?,
             w["priority"].as_i64().unwrap_or(0),
@@ -326,6 +315,18 @@ mod tests {
         let quests = json!([{"id":1603000102,"name":"Russia"},{"id":1694046901,"name":"Snow"},{"id":94009601,"name":"Moon"}]);
         let count = mount(&mut menu, &chapters, &wars, &quests)?;
         assert_eq!(count, 3);
+        let projected = rows(&menu, "mstWar")?;
+        for (offset, banner, parent) in [(100, 301, 3), (101, 8354, 3), (102, 19180001, 12)] {
+            assert!(projected.iter().any(|w| w["id"] == ROOT + offset
+                && w["bannerId"] == banner
+                && w["parentWarId"] == ROOT + parent));
+        }
+        assert!(!(6..12).any(|offset| projected.iter().any(|w| w["id"] == ROOT + offset)));
+        assert!(
+            projected
+                .iter()
+                .any(|w| w["id"] == ROOT + 12 && w["parentWarId"] == ROOT + 4)
+        );
         assert!(!owns(FIRST - 1, count) && !owns(FIRST + 3, count));
         assert!(!rows(&menu, "mstWar")?.iter().any(|w| w["id"] == ROOT + 5));
         assert!(menu.get("mstQuestRelease").is_none() && menu.get("mstStage").is_none());

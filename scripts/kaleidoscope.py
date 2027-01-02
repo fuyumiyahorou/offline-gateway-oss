@@ -108,7 +108,8 @@ def race_variant(data, choice):
 
 def compile_gate(codec, master, font, labels):
     import msgpack
-    from gate_art import part_tiles
+    from gate_art import validate_labels
+    validate_labels(labels)
     with closing(sqlite3.connect(master.resolve().as_uri()+"?mode=ro&immutable=1", uri=True)) as db:
         def table(name):
             data = db.execute("SELECT data FROM canonical WHERE name=? ORDER BY part", (name,))
@@ -144,4 +145,4 @@ def compile_gate(codec, master, font, labels):
             suffix = f"首名 {choice}" if choice else "非首名"
             chapters[war].append(dict(team=team, variant=choice, script=script,
                                       title=f"{name} · {suffix}"))
-    return chapters, additions, part_tiles(font, labels)
+    return chapters, additions, {}
