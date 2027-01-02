@@ -618,10 +618,16 @@ their SHA-256 values. It replaces the two sprite names for each owned ID
 on all pages and preserves other chapter sprites. Always build from the base
 index. Rebuild the overlay when upgrading or changing the DLC list.
 
-The six main part headings are rendered separately with Pillow 10.1 or newer.
+Main Story opens directly on the chapter banners used by Main Replay.
+Chapter and section IDs stay stable. Event Stories keeps its year folders.
+The builder no longer creates the six part banners. Existing overlays still
+work because the gateway skips that menu level.
+
 Optional --gate-labels titles.json accepts a UTF-8 array of 24 menu names
-(gate, replay, archive, main reader, event reader, DLC, six parts, years
-2015 through 2026). For localized part headings pass --gate-font local.ttf.
+(gate, replay, archive, main reader, event reader, DLC, six reserved legacy
+part names, then years 2015 through 2026). Keep all six reserved entries
+so the year labels retain their positions. The builder still accepts
+--gate-font for compatibility and ignores its value.
 Labels do not redraw the 30 originals.
 
 The provider adds two build-time methods. `script_names()` lists the local

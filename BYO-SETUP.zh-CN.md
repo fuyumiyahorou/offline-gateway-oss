@@ -337,6 +337,9 @@ offline_boosted/
 
 ### 生成含剧情阅读的本地资源包
 
+「主线剧情」直接显示「主线重玩」使用的章节横幅，点章节即可选剧情。「活动剧情」仍按年份分组。已有阅读包无需为此次菜单调整重做，章节和阅读记录编号保持不变。
+
+
 Windows ZIP 自带 30 张原创 PNG，位于 `assets/gate`。需自备 `story_resource_provider`、Pillow 10.1+ 和 msgpack。
 
 1. 将 `runtime_master.sqlite` 替换为 BYO 主表名（含路径）。
